@@ -137,3 +137,15 @@ a.book-chip:hover { border-color: var(--accent); }
 .thread-n { color: var(--muted); font-size: 11px; margin-bottom: 2px; }
 .thread-gap { color: var(--muted); font-size: 12px; padding: 0 0 8px 16px; }
 .thread-toggle { align-self: flex-start; margin-top: 4px; background: none; border: 1px solid var(--accent-2); color: var(--accent-2); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+
+/* X Articles */
+.article { margin-top: 10px; border: 1px solid var(--border, #2a2d34); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.article-badge { color: var(--accent-2); font-size: 12px; font-weight: 600; }
+.article-cover { width: 100%; max-height: 220px; object-fit: cover; border-radius: 6px; }
+.article-title { font-weight: 700; font-size: 16px; }
+.article-lede { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+.article-body { margin-top: 6px; font-size: 14px; line-height: 1.55; max-height: 70vh; overflow-y: auto; padding-right: 6px; }
+.article-body p { margin: 0 0 10px; white-space: pre-wrap; }
+.article-h1 { font-weight: 700; font-size: 17px; margin: 14px 0 6px; }
+.article-h2 { font-weight: 700; font-size: 15px; margin: 12px 0 6px; }
+.article-h3 { font-weight: 600; margin: 10px 0 6px; }

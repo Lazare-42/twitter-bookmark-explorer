@@ -59,6 +59,9 @@ scripts/ingest.sh "$export_file" || {
 # threads for the new bookmarks (+ trickle through any backfill backlog); never fatal
 THREADS_LIMIT="${THREADS_DAILY_LIMIT:-300}" scripts/fetch_threads.sh || \
   notify "⚠️ bookmarks sync: thread fetch failed/stopped early (journalctl --user -u bookmarks-sync)"
+# full text of bookmarked X Articles (+ re-classification on it); never fatal
+ARTICLES_LIMIT="${ARTICLES_DAILY_LIMIT:-100}" scripts/fetch_articles.sh || \
+  notify "⚠️ bookmarks sync: article fetch failed/stopped early (journalctl --user -u bookmarks-sync)"
 # keep only the 7 newest raw exports (each is tens of MB)
 ls -1t "$DATA_DIR"/exports/export-*.json 2>/dev/null | tail -n +8 | xargs -r rm -f
 echo "sync done: $(python3 -c "import json;print(len(json.load(open('$ENRICHED_PATH'))))") bookmarks in $ENRICHED_PATH"

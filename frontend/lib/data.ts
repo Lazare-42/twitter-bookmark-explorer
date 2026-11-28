@@ -7,6 +7,16 @@ export type ThreadPost = {
   media: Media[];
   links: string[];
 };
+// X Article attached to a bookmark (its own or the quoted tweet's). The body is
+// not shipped with the list — the card fetches it from /api/article/<bookmarkId>.
+export type ArticleInfo = {
+  id: string;
+  title: string;
+  preview: string;
+  summary: string | null; // X's bullet summary
+  cover: string | null;
+  chars: number; // body length; 0 = not fetched yet
+};
 export type Bookmark = {
   id: string;
   created_at: string;
@@ -24,6 +34,7 @@ export type Bookmark = {
   summary: string;
   links?: string[];
   thread?: ThreadPost[]; // author's full thread (incl. this post), when it is part of one
+  article?: ArticleInfo | null;
   book_link?: string; // AI-judged: URL where the book itself can be bought/read
 };
 

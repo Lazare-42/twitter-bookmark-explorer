@@ -43,6 +43,20 @@ def tweet_links(b):
     return out
 
 
+def article_of(b):
+    """X Article carried by the tweet or by the tweet it quotes: title + preview only
+    (the export has no body — exporter/articles.ts fetches that later)."""
+    m = b.get('metadata', {})
+    q = (m.get('quoted_status_result') or {}).get('result') or {}
+    q = q.get('tweet', q)  # TweetWithVisibilityResults
+    for owner, node in ((b['id'], m), (q.get('rest_id'), q)):
+        a = ((node.get('article') or {}).get('article_results') or {}).get('result')
+        if a and a.get('rest_id'):
+            return {'id': a['rest_id'], 'owner': owner, 'title': a.get('title') or '',
+                    'preview': a.get('preview_text') or ''}
+    return None
+
+
 def compact(b):
     m = b.get('metadata', {})
     long_text = None
@@ -60,6 +74,7 @@ def compact(b):
         'quoted': b.get('quoted_status'),
         'likes': b.get('favorite_count'), 'views': b.get('views_count'),
         'links': tweet_links(b),
+        'article': article_of(b),
     }
 
 

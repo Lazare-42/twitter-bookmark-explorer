@@ -54,6 +54,48 @@ function Thread({ b }: { b: Bookmark }) {
   );
 }
 
+// X Article: title, X's summary (or the preview) and the full body on demand —
+// the body is fetched from /api/article/<bookmarkId> so lists stay light.
+function Article({ b }: { b: Bookmark }) {
+  const a = b.article!;
+  const [text, setText] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  const load = async () => {
+    if (text !== null) return setText(null);
+    setState("loading");
+    try {
+      const r = await fetch(`/api/article/${b.id}`);
+      if (!r.ok) throw new Error(String(r.status));
+      setText((await r.json()).text);
+      setState("idle");
+    } catch {
+      setState("error");
+    }
+  };
+  const minutes = Math.max(1, Math.round(a.chars / 1200));
+  return (
+    <div className="article">
+      <div className="article-badge">📰 X Article{a.chars ? ` · ${minutes} min read` : ""}</div>
+      {a.cover ? <img className="article-cover" src={a.cover} alt="" loading="lazy" /> : null}
+      <div className="article-title">{a.title}</div>
+      <div className="article-lede">{a.summary || a.preview}</div>
+      {a.chars > 0 && (
+        <button className="thread-toggle" onClick={load} disabled={state === "loading"}>
+          {state === "loading" ? "Loading…" : text !== null ? "Hide article" : state === "error" ? "Retry" : "Read full article"}
+        </button>
+      )}
+      {text !== null && (
+        <div className="article-body">
+          {text.split("\n\n").map((p, i) => {
+            const h = /^(#{1,3}) ([\s\S]*)$/.exec(p);
+            return h ? <div key={i} className={`article-h${h[1].length}`}>{h[2]}</div> : <p key={i}>{p}</p>;
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function TweetCard({ b }: { b: Bookmark }) {
   const date = b.created_at.slice(0, 10);
   return (
@@ -77,6 +119,7 @@ export default function TweetCard({ b }: { b: Bookmark }) {
           <MediaRow media={b.media} />
         </>
       )}
+      {b.article ? <Article b={b} /> : null}
       {b.books.length > 0 && (
         <div className="tweet-books">
           {b.books.map((bk, i) => (

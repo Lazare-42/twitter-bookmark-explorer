@@ -27,22 +27,7 @@ fi
 
 python3 scripts/ingest_batches.py "$run_dir"
 
-run_batches() {
-  local bdir="$1" cdir="$2" script="$3"
-  local n total tries
-  total=$(ls "$bdir" 2>/dev/null | wc -l)
-  [ "$total" -eq 0 ] && return 0
-  for tries in 1 2 3; do
-    ls "$bdir" | sed 's/\.json$//' \
-      | BATCH_DIR="$bdir" CLS_DIR="$cdir" xargs -P 6 -I{} "$script" {} || true  # xargs exits 123 on any failed batch; the count below decides
-    n=$(ls "$cdir" | grep -c '\.json$' || true)
-    [ "$n" -eq "$total" ] && return 0
-    echo "retry: $n/$total done"
-    [ "$tries" -lt 3 ] && sleep 60
-  done
-  echo "ERROR: only $n/$total batches classified" >&2
-  return 1
-}
+source scripts/run_batches.sh
 
 echo "— pass 1: theme + book classification"
 run_batches "$run_dir/batches" "$run_dir/cls" scripts/classify_batch.sh

@@ -1,7 +1,8 @@
 // Server-only data access (node:fs) — keep out of client components; they
 // import types/helpers from "./data" instead.
 import fs from "node:fs";
-import { THEME_LABELS, purchaseLink, type Bookmark } from "./data";
+import nodePath from "node:path";
+import { THEME_LABELS, purchaseLink, type ArticleInfo, type Bookmark } from "./data";
 
 // Runtime data: BOOKMARKS_DATA (default ./data/enriched.json, relative to the
 // server's cwd) is the file the daily sync job writes. It is re-read whenever its
@@ -26,10 +27,40 @@ function readThreads(path: string | undefined): Record<string, { thread: Bookmar
   }
 }
 
+// articles.json (BOOKMARKS_ARTICLES, default next to BOOKMARKS_DATA):
+// { "<bookmarkId>": { checked, article: { id, title, preview, summary, cover, text } | null } }
+type StoredArticle = Omit<ArticleInfo, "chars"> & { text: string };
+let articleCache: { key: number; data: Record<string, StoredArticle> } | null = null;
+
+function articlesPath(): string {
+  return process.env.BOOKMARKS_ARTICLES ||
+    nodePath.join(nodePath.dirname(process.env.BOOKMARKS_DATA || "data/enriched.json"), "articles.json");
+}
+
+function readArticles(): Record<string, StoredArticle> {
+  const path = articlesPath();
+  const key = mtime(path);
+  if (articleCache && articleCache.key === key) return articleCache.data;
+  const data: Record<string, StoredArticle> = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(path, "utf8")) as Record<string, { article: StoredArticle | null }>;
+    for (const [id, v] of Object.entries(raw)) if (v.article) data[id] = v.article;
+  } catch {
+    if (articleCache) return articleCache.data;
+  }
+  articleCache = { key, data };
+  return data;
+}
+
+/** Full article body for a bookmark (served by /api/article/<id>), or null. */
+export function getArticle(bookmarkId: string): StoredArticle | null {
+  return readArticles()[bookmarkId] ?? null;
+}
+
 export function getBookmarks(): Bookmark[] {
   const path = process.env.BOOKMARKS_DATA || "data/enriched.json";
   const threadsPath = process.env.BOOKMARKS_THREADS;
-  const key = `${mtime(path)}:${mtime(threadsPath)}`;
+  const key = `${mtime(path)}:${mtime(threadsPath)}:${mtime(articlesPath())}`;
   if (cache && cache.key === key) return cache.data;
   let base: Bookmark[] = [];
   try {
@@ -39,9 +70,15 @@ export function getBookmarks(): Bookmark[] {
     if (cache) return cache.data;
   }
   const threads = readThreads(threadsPath);
+  const articles = readArticles();
   const data = base.map((b) => {
     const t = threads[b.id]?.thread;
-    return t && t.length > 1 ? { ...b, thread: t } : b;
+    const a = articles[b.id];
+    // ingest stores title + preview for new article bookmarks; articles.json adds the rest
+    const article: ArticleInfo | null = a
+      ? { id: a.id, title: a.title, preview: a.preview, summary: a.summary, cover: a.cover, chars: a.text.length }
+      : b.article ? { ...b.article, summary: null, cover: null, chars: 0 } : null;
+    return { ...b, ...(t && t.length > 1 ? { thread: t } : {}), article };
   });
   cache = { key, data };
   return data;
