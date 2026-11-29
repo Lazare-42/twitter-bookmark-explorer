@@ -7,11 +7,13 @@
  *
  * <dataDir>/links.json: { "<key>": LinkMeta }   key = sha1(url)[0:16]
  * <dataDir>/links/<key>.json: { title, byline, text, blocks } for pages with an article
+ * <dataDir>/pdfs/<key>.pdf: linked PDFs (≤ 30 MB), whose text (pdftotext) is the article
  *
  * Polite by design: one request at a time, 4–8 s apart, ≥ 2 min between two hits
  * on the same host, robots.txt honoured, a 429/503 parks the host until the next run.
  * Resumable: urls already in links.json are skipped (network errors are retried).
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,13 +31,14 @@ export type LinkMeta = {
   url: string;
   final: string | null; // after redirects
   checked: string;
-  kind: "article" | "substack" | "page" | "skip" | "error";
+  kind: "article" | "substack" | "pdf" | "page" | "skip" | "error";
   site: string | null;
   title: string | null;
   description: string | null;
   image: string | null;
   chars: number; // article body length (0 = no article)
   paywalled?: boolean; // Substack paid post: only the free preview
+  pdf?: { pages: number; bytes: number }; // kind "pdf": the file is in <dataDir>/pdfs/<key>.pdf
   note?: string; // why there is no article (http status, non-html, robots…)
 };
 
@@ -44,6 +47,7 @@ export const linkKey = (url: string) => createHash("sha1").update(url).digest("h
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0 Safari/537.36";
 const MIN_ARTICLE = 1200; // shorter "articles" are landing pages / stubs
 const MAX_BYTES = 5_000_000;
+const MAX_PDF = 30_000_000;
 
 // hosts never fetched: X itself (threads/articles cover it), chat/app links, auth-walled docs
 const SKIP_HOST = /(^|\.)(x\.com|twitter\.com|t\.me|wa\.me|discord\.gg|discord\.com|docs\.google\.com|drive\.google\.com|chat\.openai\.com|chatgpt\.com|calendly\.com|linkedin\.com|instagram\.com|facebook\.com|tiktok\.com)$/;
@@ -126,6 +130,68 @@ function readable(html: string, url: string): Body | null {
   return { title: a.title ?? "", byline: a.byline ?? null, text: blocksText(blocks), blocks };
 }
 
+// ── PDFs: keep the file, its text is the article ─────────────────────────────
+let pdfDir = "";
+
+/** pdftotext output → paragraphs: blank lines split them, wrapped lines are joined,
+ *  hyphenated line breaks are mended, page headers/footers that repeat are dropped. */
+export function pdfBlocks(raw: string): Block[] {
+  // control characters (BEL etc. from symbol fonts), keeping \n and \f
+  const pages = raw.replace(/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffd\uf0b7]/g, "").split("\f");
+  // lines that open or close most pages (running headers, page numbers)
+  const edge = new Map<string, number>();
+  for (const pg of pages) {
+    const ls = pg.split("\n").map((l) => l.trim().replace(/\d+/g, "#")).filter(Boolean);
+    for (const l of new Set([...ls.slice(0, 2), ...ls.slice(-2)])) edge.set(l, (edge.get(l) ?? 0) + 1);
+  }
+  const repeated = (l: string) => pages.length >= 4 && (edge.get(l.trim().replace(/\d+/g, "#")) ?? 0) >= pages.length / 3;
+  const out: Block[] = [];
+  for (const pg of pages) {
+    for (const para of pg.split(/\n\s*\n/)) {
+      const lines = para.split("\n").map((l) => l.trim()).filter((l) => l && !repeated(l));
+      if (!lines.length) continue;
+      let text = "";
+      for (const l of lines) {
+        if (!text) text = l;
+        else if (/[a-z]-$/.test(text)) text = text.slice(0, -1) + l;
+        else text += " " + l;
+      }
+      if (/^(\d+|page \d+( of \d+)?)$/i.test(text)) continue;
+      // "intro • item • item" (bullets flowed into one paragraph) → paragraph + list items
+      const parts = text.split(/\s*[•▪●◦]\s+/);
+      if (parts[0].trim()) out.push(/^[-–]\s/.test(parts[0]) ? { type: "ul", text: parts[0].slice(2) } : { type: "p", text: parts[0].trim() });
+      for (const it of parts.slice(1)) if (it.trim()) out.push({ type: "ul", text: it.trim() });
+    }
+  }
+  // chart axes / labels come out as tiny fragments: drop them; a short line right
+  // before real prose reads as a section heading
+  const words = (t: string) => t.split(/\s+/).filter((w) => /[A-Za-zÀ-ÿ]{2}/.test(w)).length;
+  const prose = (b?: Block) => !!b && b.type === "p" && (b.text?.length ?? 0) >= 200;
+  const kept = out.filter((b) => b.type !== "p" || words(b.text!) >= 4 || /[.:!?]$/.test(b.text!));
+  return kept.map((b, i) =>
+    b.type === "p" && b.text!.length <= 90 && !/[.,;]$/.test(b.text!) && words(b.text!) >= 2 && prose(kept[i + 1]) ? { ...b, type: "h3" } : b);
+}
+
+async function pdfLink(r: Response, m: any, final: URL): Promise<{ meta: Omit<LinkMeta, "checked">; body: Body | null }> {
+  const len = Number(r.headers.get("content-length") ?? 0);
+  if (len > MAX_PDF) { r.body?.cancel().catch(() => {}); return { meta: { ...m, kind: "page", note: "pdf too large" }, body: null }; }
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.byteLength > MAX_PDF || buf.subarray(0, 5).toString() !== "%PDF-") return { meta: { ...m, kind: "page", note: buf.byteLength > MAX_PDF ? "pdf too large" : "not a pdf" }, body: null };
+  const key = linkKey(m.url);
+  const file = join(pdfDir, `${key}.pdf`);
+  writeFileSync(file, buf);
+  const run = (cmd: string, args: string[]) => { try { return execFileSync(cmd, args, { maxBuffer: 64 << 20, timeout: 120_000 }).toString(); } catch { return ""; } };
+  const info = run("pdfinfo", [file]);
+  const field = (k: string) => new RegExp(`^${k}:\\s*(.+)$`, "m").exec(info)?.[1]?.trim() || null;
+  const pages = Number(field("Pages") ?? 0);
+  const blocks = pdfBlocks(run("pdftotext", ["-enc", "UTF-8", "-q", file, "-"]));
+  const text = blocksText(blocks);
+  const name = decodeURIComponent(final.pathname.split("/").pop() || "document.pdf");
+  const title = field("Title") && !/^(untitled|microsoft|powerpoint|text label|title\b|document\b|slide \d|presentation\b)/i.test(field("Title")!) ? field("Title")! : blocks[0]?.text?.slice(0, 140) || name;
+  const meta = { ...m, kind: "pdf" as const, site: host(final.href), title, chars: text.length, pdf: { pages, bytes: buf.byteLength }, ...(text ? {} : { note: "no text layer (scanned?)" }) };
+  return { meta, body: text ? { title, byline: field("Author"), text, blocks } : null };
+}
+
 async function readLink(url: string): Promise<{ meta: Omit<LinkMeta, "checked">; body: Body | null } | "throttled" | "retry"> {
   const base = { url, final: null, site: null, title: null, description: null, image: null, chars: 0 };
   let u: URL;
@@ -143,6 +209,7 @@ async function readLink(url: string): Promise<{ meta: Omit<LinkMeta, "checked">;
   const m = { ...base, final: final.href !== url ? final.href : null };
   if (!r.ok) return { meta: { ...m, kind: "error", note: `HTTP ${r.status}` }, body: null };
   const type = r.headers.get("content-type") ?? "";
+  if (/pdf/.test(type) || (/octet-stream/.test(type) && /\.pdf$/i.test(final.pathname))) return pdfLink(r, m, final);
   if (!/html|xml/.test(type)) { r.body?.cancel().catch(() => {}); return { meta: { ...m, kind: "page", note: type.split(";")[0] || "non-html" }, body: null }; }
   const buf = await r.arrayBuffer();
   if (buf.byteLength > MAX_BYTES) return { meta: { ...m, kind: "page", note: "too large" }, body: null };
@@ -175,10 +242,14 @@ async function main() {
   if (!urlsFile || !dir) { console.error("usage: links.ts --urls-file f --out-dir dir [--limit N]"); process.exit(1); }
   const idx = join(dir, "links.json"), bodies = join(dir, "links");
   mkdirSync(bodies, { recursive: true });
+  pdfDir = join(dir, "pdfs");
+  mkdirSync(pdfDir, { recursive: true });
+  // PDFs met before PDF support were only noted — read them again
+  const stale = (x: LinkMeta) => x.kind === "page" && x.note === "application/pdf";
   const done: Record<string, LinkMeta> = existsSync(idx) ? JSON.parse(readFileSync(idx, "utf8")) : {};
   const save = () => { writeFileSync(idx + ".tmp", JSON.stringify(done)); renameSync(idx + ".tmp", idx); };
 
-  let todo = readFileSync(urlsFile, "utf8").split("\n").map((s) => s.trim()).filter((u) => u && !(linkKey(u) in done));
+  let todo = readFileSync(urlsFile, "utf8").split("\n").map((s) => s.trim()).filter((u) => u && (!(linkKey(u) in done) || stale(done[linkKey(u)])));
   if (limit) todo = todo.slice(0, limit);
   log(`links: ${todo.length} to read (${Object.keys(done).length} already done)`);
 

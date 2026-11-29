@@ -84,7 +84,10 @@ function Reads({ b }: { b: Bookmark }) {
           {r.image ? <img src={r.image} alt="" loading="lazy" /> : null}
           <div>
             <div className="read-site">
-              🔗 {r.site || new URL(r.url).hostname} · {Math.max(1, Math.round(r.chars / 1200))} min read{r.paywalled ? " · preview (paid)" : ""}
+              {r.pdf ? "📄 PDF" : "🔗"} {r.site || new URL(r.url).hostname}
+              {r.pdf?.pages ? ` · ${r.pdf.pages} pages` : ""}
+              {r.chars ? ` · ${Math.max(1, Math.round(r.chars / 1200))} min read` : ""}
+              {r.paywalled ? " · preview (paid)" : ""}
             </div>
             <div className="read-title">{r.title}</div>
             {r.description ? <div className="read-desc">{r.description}</div> : null}

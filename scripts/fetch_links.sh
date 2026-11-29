@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read the pages bookmarks link to (any site, Substack via its API) and keep the
 # readable article, then re-classify bookmarks on the article they link to.
-# Results → $BOOKMARKS_DATA_DIR/links.json (+ links/<key>.json bodies); resumable.
+# Results → $BOOKMARKS_DATA_DIR/links.json (+ links/<key>.json bodies, pdfs/<key>.pdf);
+# resumable. PDFs are kept and their text (pdftotext, poppler) is the article.
 #
 #   scripts/fetch_links.sh                   # every link not read yet
 #   LINKS_LIMIT=150 scripts/fetch_links.sh   # at most 150 (the daily sync)
@@ -26,7 +27,9 @@ done = load(os.path.join(sys.argv[2], 'links.json'), {})
 seen = set()
 for b in sorted(enriched, key=lambda x: x['created_at'], reverse=True):   # newest first
     for u in bookmark_links(b, threads):
-        if u.startswith('http') and u not in seen and link_key(u) not in done:
+        d = done.get(link_key(u))
+        stale = d and d['kind'] == 'page' and d.get('note') == 'application/pdf'   # met before PDF support
+        if u.startswith('http') and u not in seen and (not d or stale):
             seen.add(u)
             print(u)
 PY

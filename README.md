@@ -87,7 +87,9 @@ Bookmarks GraphQL    pass 1: theme + books →   reply chain through it
   that answers 429/503 is left alone until the next run. Substack posts come
   from Substack's JSON API; other pages go through Mozilla Readability. X, chat
   and app links are never fetched; YouTube, podcasts, shops and job boards only
-  give a title.
+  give a title. Linked PDFs (up to 30 MB) are kept in `pdfs/`, and their text,
+  from `pdftotext` (poppler), is the article. The site serves the file at
+  `/pdf/<key>`.
 - `fetch_threads.sh` lists the bookmarks with no thread check yet, newest first,
   and runs `threads.ts` on them.
 - `sync_bookmarks.sh` runs export → ingest → threads. It holds a `flock` on the
@@ -106,7 +108,7 @@ Bookmarks GraphQL    pass 1: theme + books →   reply chain through it
 
 ## Requirements
 
-- Node 22, Python 3, `curl`, `xvfb-run`, `flock`
+- Node 22, Python 3, `curl`, `xvfb-run`, `flock`, `pdftotext`/`pdfinfo` (poppler)
 - [Claude Code](https://claude.com/claude-code) logged in. The classification
   passes shell out to `claude -p`, so they run on your Claude subscription or
   API key.
@@ -171,7 +173,7 @@ are ignored. At runtime the data directory holds:
 - `threads.json`: `{ "<bookmark id>": { checked, thread | null } }`
 - `articles.json`: `{ "<bookmark id>": { checked, article | null } }`
 - `links.json`: `{ "<sha1(url)[0:16]>": { url, kind, title, description, image, chars, … } }`,
-  and `links/<key>.json` for the article bodies
+  `links/<key>.json` for the article bodies, and `pdfs/<key>.pdf` for linked PDFs
 - `compact.json`, `state.json`: ingest bookkeeping
 - `x-profile/`: the browser profile. It contains your X session cookies, so
   treat it like a password.

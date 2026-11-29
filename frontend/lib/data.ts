@@ -28,6 +28,7 @@ export type LinkRead = {
   image: string | null;
   chars: number;
   paywalled: boolean; // Substack paid post: free preview only
+  pdf: { pages: number } | null; // a PDF kept locally (served at /pdf/<key>)
 };
 export type Bookmark = {
   id: string;

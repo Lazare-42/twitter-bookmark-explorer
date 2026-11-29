@@ -24,20 +24,34 @@ export default async function ReadPage({ params }: { params: Promise<{ key: stri
           </>
         ) : null}
         <a href={url} target="_blank" rel="noopener noreferrer">open original ↗</a>
+        {meta.pdf ? (
+          <>
+            {" · "}
+            <a href={`/pdf/${key}`} target="_blank" rel="noopener noreferrer">saved PDF ↓</a>
+          </>
+        ) : null}
       </p>
       {meta.image ? <img className="reader-cover" src={meta.image} alt="" /> : null}
-      <h1 className="reader-title">{meta.title || body.title}</h1>
+      <h1 className="reader-title">{meta.title || body?.title}</h1>
       <p className="page-sub">
-        🔗 {meta.site}
-        {body.byline ? ` · ${body.byline}` : ""} · {minutes} min read
+        {meta.pdf ? "📄 PDF" : "🔗"} {meta.site}
+        {body?.byline ? ` · ${body.byline}` : ""}
+        {meta.pdf?.pages ? ` · ${meta.pdf.pages} pages` : ""}
+        {meta.chars ? ` · ${minutes} min read` : ""}
       </p>
+      {meta.pdf ? (
+        <div className="reader-summary">
+          Text extracted from the PDF, so charts and tables are missing or garbled.{" "}
+          <a href={`/pdf/${key}`} target="_blank" rel="noopener noreferrer">Open the PDF ↗</a>
+        </div>
+      ) : null}
       {meta.paywalled ? (
         <div className="reader-summary">
           Paid post: this is the free preview. <a href={url} target="_blank" rel="noopener noreferrer">Read the rest on the site ↗</a>
         </div>
       ) : null}
       <div className="reader-body">
-        <ArticleBody blocks={body.blocks} />
+        {body ? <ArticleBody blocks={body.blocks} /> : <p>This PDF has no text layer (probably scanned). Open the PDF above.</p>}
       </div>
     </main>
   );

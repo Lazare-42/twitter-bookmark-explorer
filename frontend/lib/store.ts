@@ -74,6 +74,7 @@ export function getArticle(bookmarkId: string): StoredArticle | null {
 type LinkMeta = {
   url: string; final: string | null; kind: string; site: string | null; title: string | null;
   description: string | null; image: string | null; chars: number; paywalled?: boolean;
+  pdf?: { pages: number; bytes: number };
 };
 export type LinkBody = { title: string; byline: string | null; text: string; blocks: ArticleBlock[] };
 const MIN_READ = 1200; // shorter pages are not shown as readable articles
@@ -97,16 +98,26 @@ function readLinks(): Record<string, LinkMeta> {
   return data;
 }
 
-/** A linked page's metadata + article body (the /read/<key> page), or null. */
-export function getLinkRead(key: string): { meta: LinkMeta; body: LinkBody } | null {
-  if (!/^[0-9a-f]{16}$/.test(key)) return null;
+const validKey = (key: string) => /^[0-9a-f]{16}$/.test(key);
+
+/** A linked page's metadata + article body (the /read/<key> page), or null.
+ *  A PDF without a text layer has no body, only the file. */
+export function getLinkRead(key: string): { meta: LinkMeta; body: LinkBody | null } | null {
+  if (!validKey(key)) return null;
   const meta = readLinks()[key];
-  if (!meta?.chars) return null;
+  if (!meta?.chars && !meta?.pdf) return null;
   try {
     return { meta, body: JSON.parse(fs.readFileSync(nodePath.join(dataDir(), "links", `${key}.json`), "utf8")) };
   } catch {
-    return null;
+    return meta.pdf ? { meta, body: null } : null;
   }
+}
+
+/** Path of a kept linked PDF, or null. */
+export function linkPdfPath(key: string): string | null {
+  if (!validKey(key) || !readLinks()[key]?.pdf) return null;
+  const p = nodePath.join(dataDir(), "pdfs", `${key}.pdf`);
+  return fs.existsSync(p) ? p : null;
 }
 
 export function getBookmarks(): Bookmark[] {
@@ -136,8 +147,11 @@ export function getBookmarks(): Bookmark[] {
     const reads: LinkRead[] = [];
     for (const u of urls) {
       const k = linkKey(u), m = links[k];
-      if (m && m.chars >= MIN_READ)
-        reads.push({ key: k, url: m.final || m.url, title: m.title || u, site: m.site, description: m.description, image: m.image, chars: m.chars, paywalled: !!m.paywalled });
+      if (m && (m.chars >= MIN_READ || m.pdf))
+        reads.push({
+          key: k, url: m.final || m.url, title: m.title || u, site: m.site, description: m.description, image: m.image,
+          chars: m.chars, paywalled: !!m.paywalled, pdf: m.pdf ? { pages: m.pdf.pages } : null,
+        });
     }
     return { ...b, ...(t && t.length > 1 ? { thread: t } : {}), article, ...(reads.length ? { reads } : {}) };
   });
