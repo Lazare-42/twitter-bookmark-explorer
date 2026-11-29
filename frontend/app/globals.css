@@ -167,3 +167,13 @@ a.book-chip:hover { border-color: var(--accent); }
 .reader-math { overflow-x: auto; overflow-y: hidden; margin: 0 0 16px; padding: 4px 0; }
 .reader-embed { display: block; border: 1px solid var(--border, #2a2d34); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; text-decoration: none; }
 a.thread-toggle { text-decoration: none; }
+
+/* Linked pages with a readable article */
+.reads { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.read-card { display: flex; gap: 10px; border: 1px solid var(--border, #2a2d34); border-radius: 8px; padding: 8px 10px; text-decoration: none; color: inherit; }
+.read-card:hover { border-color: var(--accent-2); }
+.read-card img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
+.read-card > div { min-width: 0; }
+.read-site { color: var(--accent-2); font-size: 12px; font-weight: 600; }
+.read-title { font-weight: 700; font-size: 14px; margin-top: 2px; }
+.read-desc { color: var(--muted); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

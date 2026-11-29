@@ -1,0 +1,230 @@
+/**
+ * Linked-page reader — fetch the pages bookmarks link to and keep the readable
+ * article (Substack posts via Substack's JSON API, everything else via Mozilla
+ * Readability), plus title / description / image for every page.
+ *
+ *   tsx links.ts --urls-file urls.txt --out-dir <dataDir> [--limit N]
+ *
+ * <dataDir>/links.json: { "<key>": LinkMeta }   key = sha1(url)[0:16]
+ * <dataDir>/links/<key>.json: { title, byline, text, blocks } for pages with an article
+ *
+ * Polite by design: one request at a time, 4–8 s apart, ≥ 2 min between two hits
+ * on the same host, robots.txt honoured, a 429/503 parks the host until the next run.
+ * Resumable: urls already in links.json are skipped (network errors are retried).
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Readability } from "@mozilla/readability";
+import { parseHTML } from "linkedom";
+import type { Block } from "./articles.ts";
+import { blocksText, htmlToBlocks } from "./html2blocks.ts";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const jitter = (a: number, b: number) => a + Math.random() * (b - a);
+const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+export type LinkMeta = {
+  url: string;
+  final: string | null; // after redirects
+  checked: string;
+  kind: "article" | "substack" | "page" | "skip" | "error";
+  site: string | null;
+  title: string | null;
+  description: string | null;
+  image: string | null;
+  chars: number; // article body length (0 = no article)
+  paywalled?: boolean; // Substack paid post: only the free preview
+  note?: string; // why there is no article (http status, non-html, robots…)
+};
+
+export const linkKey = (url: string) => createHash("sha1").update(url).digest("hex").slice(0, 16);
+
+const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0 Safari/537.36";
+const MIN_ARTICLE = 1200; // shorter "articles" are landing pages / stubs
+const MAX_BYTES = 5_000_000;
+
+// hosts never fetched: X itself (threads/articles cover it), chat/app links, auth-walled docs
+const SKIP_HOST = /(^|\.)(x\.com|twitter\.com|t\.me|wa\.me|discord\.gg|discord\.com|docs\.google\.com|drive\.google\.com|chat\.openai\.com|chatgpt\.com|calendly\.com|linkedin\.com|instagram\.com|facebook\.com|tiktok\.com)$/;
+// fetched for title/description only — the page is not an article
+const META_ONLY = /(^|\.)(youtube\.com|youtu\.be|open\.spotify\.com|podcasts\.apple\.com|apple\.co|amazon\.[a-z.]+|amzn\.to|polymarket\.com|ashbyhq\.com|greenhouse\.io|lever\.co|gumroad\.com)$/;
+
+function arg(name: string, def = ""): string {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : def;
+}
+const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+// ── robots.txt (User-agent: * rules, longest match wins) ──────────────────────
+const robotsCache = new Map<string, { allow: string[]; deny: string[] } | null>();
+async function robotsAllows(u: URL): Promise<boolean> {
+  if (!robotsCache.has(u.origin)) {
+    let rules: { allow: string[]; deny: string[] } | null = null;
+    try {
+      const r = await fetch(`${u.origin}/robots.txt`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(15_000) });
+      if (r.ok) {
+        rules = { allow: [], deny: [] };
+        let star = false;
+        for (const line of (await r.text()).split("\n")) {
+          const [k, ...v] = line.replace(/#.*/, "").split(":");
+          const key = k.trim().toLowerCase(), val = v.join(":").trim();
+          if (key === "user-agent") star = val === "*";
+          else if (star && key === "disallow" && val) rules.deny.push(val);
+          else if (star && key === "allow" && val) rules.allow.push(val);
+        }
+      }
+    } catch {}
+    robotsCache.set(u.origin, rules);
+  }
+  const rules = robotsCache.get(u.origin);
+  if (!rules) return true;
+  const path = u.pathname + u.search;
+  // robots patterns: prefix match, `*` = any run of characters, trailing `$` = end of path
+  const m = (p: string) =>
+    new RegExp("^" + p.replace(/[.+?^{}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\\\$$/, "$")).test(path);
+  const deny = Math.max(-1, ...rules.deny.filter(m).map((p) => p.length));
+  const allow = Math.max(-1, ...rules.allow.filter(m).map((p) => p.length));
+  return deny < 0 || allow >= deny;
+}
+
+// ── extraction ───────────────────────────────────────────────────────────────
+function meta(doc: any, ...names: string[]): string | null {
+  for (const n of names) {
+    const v = doc.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.getAttribute("content")?.trim();
+    if (v) return v;
+  }
+  return null;
+}
+
+type Body = { title: string; byline: string | null; text: string; blocks: Block[] };
+
+async function substackPost(final: URL, doc: any): Promise<(Body & { paywalled: boolean }) | null> {
+  const isSubstack = /substack\.com$/.test(final.hostname) || /substackcdn\.com/.test(doc.querySelector('link[rel="preconnect"],script[src*="substackcdn"],link[href*="substackcdn"]')?.outerHTML ?? "") || meta(doc, "generator") === "Substack";
+  const slug = /^\/p\/([^/?#]+)/.exec(final.pathname)?.[1];
+  if (!isSubstack || !slug) return null;
+  const r = await fetch(`${final.origin}/api/v1/posts/${slug}`, { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  if (!r.ok) return null;
+  const p: any = await r.json();
+  if (!p?.body_html) return null;
+  const { document } = parseHTML(`<!doctype html><html><body><div id="r">${p.body_html}</div></body></html>`);
+  const blocks = htmlToBlocks(document.getElementById("r"), final.href);
+  if (p.subtitle) blocks.unshift({ type: "quote", text: p.subtitle });
+  return {
+    title: p.title, byline: (p.publishedBylines ?? []).map((b: any) => b.name).join(", ") || null,
+    text: blocksText(blocks), blocks, paywalled: p.audience !== "everyone" && !p.free_unlock_required,
+  };
+}
+
+function readable(html: string, url: string): Body | null {
+  const { document } = parseHTML(html);
+  // Readability needs a base for relative links
+  const a = new Readability(document as any, { charThreshold: 500, keepClasses: true }).parse();
+  if (!a?.content) return null;
+  const { document: d2 } = parseHTML(`<!doctype html><html><body><div id="r">${a.content}</div></body></html>`);
+  const blocks = htmlToBlocks(d2.getElementById("r"), url);
+  return { title: a.title ?? "", byline: a.byline ?? null, text: blocksText(blocks), blocks };
+}
+
+async function readLink(url: string): Promise<{ meta: Omit<LinkMeta, "checked">; body: Body | null } | "throttled" | "retry"> {
+  const base = { url, final: null, site: null, title: null, description: null, image: null, chars: 0 };
+  let u: URL;
+  try { u = new URL(url); } catch { return { meta: { ...base, kind: "error", note: "bad url" }, body: null }; }
+  if (SKIP_HOST.test(u.hostname)) return { meta: { ...base, kind: "skip", note: "skipped host" }, body: null };
+  if (!(await robotsAllows(u))) return { meta: { ...base, kind: "skip", note: "robots.txt" }, body: null };
+  let r: Response;
+  try {
+    r = await fetch(u, { redirect: "follow", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en,fr;q=0.8" }, signal: AbortSignal.timeout(30_000) });
+  } catch (e: any) {
+    return "retry";
+  }
+  if (r.status === 429 || r.status === 503) return "throttled";
+  const final = new URL(r.url || url);
+  const m = { ...base, final: final.href !== url ? final.href : null };
+  if (!r.ok) return { meta: { ...m, kind: "error", note: `HTTP ${r.status}` }, body: null };
+  const type = r.headers.get("content-type") ?? "";
+  if (!/html|xml/.test(type)) { r.body?.cancel().catch(() => {}); return { meta: { ...m, kind: "page", note: type.split(";")[0] || "non-html" }, body: null }; }
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength > MAX_BYTES) return { meta: { ...m, kind: "page", note: "too large" }, body: null };
+  const html = new TextDecoder().decode(buf);
+  const { document } = parseHTML(html);
+  const info = {
+    ...m,
+    site: meta(document, "og:site_name") ?? host(final.href),
+    title: meta(document, "og:title", "twitter:title") ?? document.querySelector("title")?.textContent?.trim() ?? null,
+    description: meta(document, "og:description", "twitter:description", "description"),
+    image: (() => { const i = meta(document, "og:image", "twitter:image"); try { return i ? new URL(i, final).href : null; } catch { return null; } })(),
+  };
+  if (META_ONLY.test(final.hostname)) return { meta: { ...info, kind: "page" }, body: null };
+  const sub = await substackPost(final, document).catch(() => null);
+  if (sub) {
+    const { paywalled, ...body } = sub;
+    return { meta: { ...info, title: body.title || info.title, kind: "substack", chars: body.text.length, paywalled }, body };
+  }
+  const body = readable(html, final.href);
+  if (!body || body.text.length < MIN_ARTICLE) return { meta: { ...info, kind: "page", note: body ? "too short for an article" : "no article" }, body: null };
+  return { meta: { ...info, title: info.title ?? body.title, kind: "article", chars: body.text.length }, body };
+}
+
+// ── main ─────────────────────────────────────────────────────────────────────
+async function main() {
+  const urlsFile = arg("urls-file"), dir = arg("out-dir");
+  const limit = Number(arg("limit", "0"));
+  const gap = [Number(arg("delay-min", "4")) * 1000, Number(arg("delay-max", "8")) * 1000];
+  const hostGap = Number(arg("host-gap", "120")) * 1000;
+  if (!urlsFile || !dir) { console.error("usage: links.ts --urls-file f --out-dir dir [--limit N]"); process.exit(1); }
+  const idx = join(dir, "links.json"), bodies = join(dir, "links");
+  mkdirSync(bodies, { recursive: true });
+  const done: Record<string, LinkMeta> = existsSync(idx) ? JSON.parse(readFileSync(idx, "utf8")) : {};
+  const save = () => { writeFileSync(idx + ".tmp", JSON.stringify(done)); renameSync(idx + ".tmp", idx); };
+
+  let todo = readFileSync(urlsFile, "utf8").split("\n").map((s) => s.trim()).filter((u) => u && !(linkKey(u) in done));
+  if (limit) todo = todo.slice(0, limit);
+  log(`links: ${todo.length} to read (${Object.keys(done).length} already done)`);
+
+  // links that are never fetched (X itself, chat apps…) are recorded at once, no pacing
+  todo = todo.filter((u) => {
+    let h = "";
+    try { h = new URL(u).hostname; } catch {}
+    if (h && !SKIP_HOST.test(h)) return true;
+    done[linkKey(u)] = { url: u, final: null, checked: new Date().toISOString(), kind: h ? "skip" : "error", site: null, title: null, description: null, image: null, chars: 0, note: h ? "skipped host" : "bad url" };
+    return false;
+  });
+  save();
+  log(`  ${todo.length} to fetch after skipping X / app links`);
+
+  const lastHit = new Map<string, number>();
+  const parked = new Set<string>();
+  const queue = [...todo];
+  let n = 0, found = 0;
+  while (queue.length) {
+    // next url whose host is not parked and has rested long enough
+    const now = Date.now();
+    let i = queue.findIndex((u) => !parked.has(host(u)) && now - (lastHit.get(host(u)) ?? 0) >= hostGap);
+    if (i < 0) {
+      const live = queue.filter((u) => !parked.has(host(u)));
+      if (!live.length) break;
+      const wait = Math.min(...live.map((u) => hostGap - (now - (lastHit.get(host(u)) ?? 0))));
+      await sleep(Math.max(1000, wait));
+      continue;
+    }
+    const url = queue.splice(i, 1)[0];
+    const h = host(url);
+    lastHit.set(h, Date.now());
+    const res = await readLink(url).catch((e) => { log(`  error on ${url}: ${e?.message ?? e}`); return "retry" as const; });
+    if (res === "throttled") { parked.add(h); log(`  ${h} throttled — parked until next run`); }
+    else if (res !== "retry") {
+      const key = linkKey(url);
+      done[key] = { ...res.meta, checked: new Date().toISOString() };
+      if (res.body) { writeFileSync(join(bodies, `${key}.json`), JSON.stringify(res.body)); found++; }
+      if (++n % 10 === 0) { save(); log(`  ${n}/${todo.length} read, ${found} articles`); }
+    }
+    // redirects (bit.ly → site) also count as a hit on the final host
+    if (res !== "retry" && res !== "throttled" && res.meta.final) lastHit.set(host(res.meta.final), Date.now());
+    await sleep(jitter(gap[0], gap[1]));
+  }
+  save();
+  log(`✓ links: ${n} read, ${found} articles${parked.size ? `, parked: ${[...parked].join(" ")}` : ""}`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(e); process.exit(1); });

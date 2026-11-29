@@ -62,6 +62,9 @@ THREADS_LIMIT="${THREADS_DAILY_LIMIT:-300}" scripts/fetch_threads.sh || \
 # full text of bookmarked X Articles (+ re-classification on it); never fatal
 ARTICLES_LIMIT="${ARTICLES_DAILY_LIMIT:-100}" scripts/fetch_articles.sh || \
   notify "⚠️ bookmarks sync: article fetch failed/stopped early (journalctl --user -u bookmarks-sync)"
+# pages the bookmarks link to (Substack, blogs, papers…) + re-classification; never fatal
+LINKS_LIMIT="${LINKS_DAILY_LIMIT:-150}" scripts/fetch_links.sh || \
+  notify "⚠️ bookmarks sync: link reading failed (journalctl --user -u bookmarks-sync)"
 # keep only the 7 newest raw exports (each is tens of MB)
 ls -1t "$DATA_DIR"/exports/export-*.json 2>/dev/null | tail -n +8 | xargs -r rm -f
 echo "sync done: $(python3 -c "import json;print(len(json.load(open('$ENRICHED_PATH'))))") bookmarks in $ENRICHED_PATH"

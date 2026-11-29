@@ -1,8 +1,9 @@
 // Server-only data access (node:fs) — keep out of client components; they
 // import types/helpers from "./data" instead.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import nodePath from "node:path";
-import { THEME_LABELS, purchaseLink, type ArticleInfo, type Bookmark } from "./data";
+import { THEME_LABELS, purchaseLink, type ArticleInfo, type Bookmark, type LinkRead } from "./data";
 
 // Runtime data: BOOKMARKS_DATA (default ./data/enriched.json, relative to the
 // server's cwd) is the file the daily sync job writes. It is re-read whenever its
@@ -67,10 +68,51 @@ export function getArticle(bookmarkId: string): StoredArticle | null {
   return readArticles()[bookmarkId] ?? null;
 }
 
+// links.json (next to BOOKMARKS_DATA): { "<key>": LinkMeta } for every page a bookmark
+// links to; links/<key>.json holds the article body of the ones that have one.
+// key = sha1(url)[0:16] — same as exporter/links.ts.
+type LinkMeta = {
+  url: string; final: string | null; kind: string; site: string | null; title: string | null;
+  description: string | null; image: string | null; chars: number; paywalled?: boolean;
+};
+export type LinkBody = { title: string; byline: string | null; text: string; blocks: ArticleBlock[] };
+const MIN_READ = 1200; // shorter pages are not shown as readable articles
+let linksCache: { key: number; data: Record<string, LinkMeta> } | null = null;
+
+const dataDir = () => nodePath.dirname(process.env.BOOKMARKS_DATA || "data/enriched.json");
+const linksPath = () => nodePath.join(dataDir(), "links.json");
+export const linkKey = (url: string) => createHash("sha1").update(url).digest("hex").slice(0, 16);
+
+function readLinks(): Record<string, LinkMeta> {
+  const path = linksPath();
+  const key = mtime(path);
+  if (linksCache && linksCache.key === key) return linksCache.data;
+  let data: Record<string, LinkMeta> = {};
+  try {
+    data = JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch {
+    if (linksCache) return linksCache.data;
+  }
+  linksCache = { key, data };
+  return data;
+}
+
+/** A linked page's metadata + article body (the /read/<key> page), or null. */
+export function getLinkRead(key: string): { meta: LinkMeta; body: LinkBody } | null {
+  if (!/^[0-9a-f]{16}$/.test(key)) return null;
+  const meta = readLinks()[key];
+  if (!meta?.chars) return null;
+  try {
+    return { meta, body: JSON.parse(fs.readFileSync(nodePath.join(dataDir(), "links", `${key}.json`), "utf8")) };
+  } catch {
+    return null;
+  }
+}
+
 export function getBookmarks(): Bookmark[] {
   const path = process.env.BOOKMARKS_DATA || "data/enriched.json";
   const threadsPath = process.env.BOOKMARKS_THREADS;
-  const key = `${mtime(path)}:${mtime(threadsPath)}:${mtime(articlesPath())}`;
+  const key = `${mtime(path)}:${mtime(threadsPath)}:${mtime(articlesPath())}:${mtime(linksPath())}`;
   if (cache && cache.key === key) return cache.data;
   let base: Bookmark[] = [];
   try {
@@ -81,6 +123,7 @@ export function getBookmarks(): Bookmark[] {
   }
   const threads = readThreads(threadsPath);
   const articles = readArticles();
+  const links = readLinks();
   const data = base.map((b) => {
     const t = threads[b.id]?.thread;
     const a = articles[b.id];
@@ -88,7 +131,15 @@ export function getBookmarks(): Bookmark[] {
     const article: ArticleInfo | null = a
       ? { id: a.id, title: a.title, preview: a.preview, summary: a.summary, cover: a.cover, chars: a.text.length }
       : b.article ? { ...b.article, summary: null, cover: null, chars: 0 } : null;
-    return { ...b, ...(t && t.length > 1 ? { thread: t } : {}), article };
+    // readable pages it links to (its own links, then the rest of its thread's)
+    const urls = [...new Set([...(b.links ?? []), ...(t ?? []).flatMap((p) => p.links ?? [])])];
+    const reads: LinkRead[] = [];
+    for (const u of urls) {
+      const k = linkKey(u), m = links[k];
+      if (m && m.chars >= MIN_READ)
+        reads.push({ key: k, url: m.final || m.url, title: m.title || u, site: m.site, description: m.description, image: m.image, chars: m.chars, paywalled: !!m.paywalled });
+    }
+    return { ...b, ...(t && t.length > 1 ? { thread: t } : {}), article, ...(reads.length ? { reads } : {}) };
   });
   cache = { key, data };
   return data;

@@ -7,7 +7,9 @@
     "export": "tsx export.ts"
   },
   "dependencies": {
-    "cloakbrowser": "^0.3.31"
+    "@mozilla/readability": "0.6.0",
+    "cloakbrowser": "^0.3.31",
+    "linkedom": "0.18.15"
   },
   "devDependencies": {
     "playwright": "^1.53.0",

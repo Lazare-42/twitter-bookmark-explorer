@@ -13,6 +13,10 @@ organized by theme and kept up to date automatically.
 - **X Articles, in full.** Bookmarks of (or quoting) an X Article are
   classified on the article body, and each opens on its own reader page at
   `/article/<id>`, with equations (KaTeX), images and links.
+- **Linked pages, readable here.** Substack posts (through Substack's API, so
+  custom domains and paid previews work), blog posts, papers and READMEs a
+  bookmark links to are fetched, slowly and politely, and open on a reader page
+  at `/read/<key>`. The bookmark is re-classified on the article it points to.
 - **Book list.** Every book recommended across your bookmarks, deduplicated and
   ranked by how often it comes up, with purchase or search links.
 - **No rebuild per update.** The site reads a data file at runtime, so new
@@ -77,6 +81,13 @@ Bookmarks GraphQL    pass 1: theme + books →   reply chain through it
 - `fetch_articles.sh` runs `exporter/articles.ts` on bookmarks that carry an X
   Article, stores each body in `articles.json`, then re-classifies those
   bookmarks on it with `reclassify_articles.py`.
+- `fetch_links.sh` runs `exporter/links.ts` on every link not read yet. It
+  uses plain HTTP, no browser: one request at a time, 4–8 s apart, at least
+  2 min between two requests to the same host, robots.txt honoured, and a host
+  that answers 429/503 is left alone until the next run. Substack posts come
+  from Substack's JSON API; other pages go through Mozilla Readability. X, chat
+  and app links are never fetched; YouTube, podcasts, shops and job boards only
+  give a title.
 - `fetch_threads.sh` lists the bookmarks with no thread check yet, newest first,
   and runs `threads.ts` on them.
 - `sync_bookmarks.sh` runs export → ingest → threads. It holds a `flock` on the
@@ -137,6 +148,7 @@ ENRICHED_PATH=/path/to/data/enriched.json scripts/ingest.sh export.json
 | `SYNC_FULL=1` | sync | scroll the whole bookmark list |
 | `THREADS_DAILY_LIMIT` | sync | maximum thread fetches per sync (default 300) |
 | `ARTICLES_DAILY_LIMIT` | sync | maximum article fetches per sync (default 100) |
+| `LINKS_DAILY_LIMIT` | sync | maximum linked pages read per sync (default 150) |
 | `ENRICHED_PATH`, `COMPACT_PATH`, `STATE_PATH` | ingest | override individual data files |
 | `CLOAKBROWSER_BINARY_PATH` | exporter | use a pre-installed CloakBrowser Chromium |
 | `BOOKMARKS_DATA`, `BOOKMARKS_THREADS` | frontend | data files to serve |
@@ -158,6 +170,8 @@ are ignored. At runtime the data directory holds:
 - `enriched.json`: bookmarks with theme, summary, books and media
 - `threads.json`: `{ "<bookmark id>": { checked, thread | null } }`
 - `articles.json`: `{ "<bookmark id>": { checked, article | null } }`
+- `links.json`: `{ "<sha1(url)[0:16]>": { url, kind, title, description, image, chars, … } }`,
+  and `links/<key>.json` for the article bodies
 - `compact.json`, `state.json`: ingest bookkeeping
 - `x-profile/`: the browser profile. It contains your X session cookies, so
   treat it like a password.

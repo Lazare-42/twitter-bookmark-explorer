@@ -17,6 +17,18 @@ export type ArticleInfo = {
   cover: string | null;
   chars: number; // body length; 0 = not fetched yet
 };
+// A page the bookmark links to whose article was extracted (exporter/links.ts);
+// it opens on the /read/<key> reader page.
+export type LinkRead = {
+  key: string;
+  url: string;
+  title: string;
+  site: string | null;
+  description: string | null;
+  image: string | null;
+  chars: number;
+  paywalled: boolean; // Substack paid post: free preview only
+};
 export type Bookmark = {
   id: string;
   created_at: string;
@@ -35,6 +47,7 @@ export type Bookmark = {
   links?: string[];
   thread?: ThreadPost[]; // author's full thread (incl. this post), when it is part of one
   article?: ArticleInfo | null;
+  reads?: LinkRead[];
   book_link?: string; // AI-judged: URL where the book itself can be bought/read
 };
 

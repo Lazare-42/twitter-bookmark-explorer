@@ -13,3 +13,4 @@ data/runs/
 /frontend/data/
 /twitter-Bookmarks-*.json
 /logs
+__pycache__/

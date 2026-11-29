@@ -18,6 +18,7 @@ export default function FilteredTweetList({ items }: { items: Bookmark[] }) {
         (b.thread || []).some((p) => p.text.toLowerCase().includes(needle)) ||
         (b.article &&
           `${b.article.title} ${b.article.preview} ${b.article.summary || ""}`.toLowerCase().includes(needle)) ||
+        (b.reads || []).some((r) => `${r.title} ${r.site || ""} ${r.description || ""}`.toLowerCase().includes(needle)) ||
         b.books.some(
           (bk) =>
             bk.title.toLowerCase().includes(needle) ||

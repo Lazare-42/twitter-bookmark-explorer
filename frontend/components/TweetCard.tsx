@@ -75,6 +75,26 @@ function Article({ b }: { b: Bookmark }) {
   );
 }
 
+// Pages the bookmark links to that have a readable article → /read/<key>
+function Reads({ b }: { b: Bookmark }) {
+  return (
+    <div className="reads">
+      {b.reads!.map((r) => (
+        <Link key={r.key} className="read-card" href={`/read/${r.key}`}>
+          {r.image ? <img src={r.image} alt="" loading="lazy" /> : null}
+          <div>
+            <div className="read-site">
+              🔗 {r.site || new URL(r.url).hostname} · {Math.max(1, Math.round(r.chars / 1200))} min read{r.paywalled ? " · preview (paid)" : ""}
+            </div>
+            <div className="read-title">{r.title}</div>
+            {r.description ? <div className="read-desc">{r.description}</div> : null}
+          </div>
+        </Link>
+      ))}
+    </div>
+  );
+}
+
 export default function TweetCard({ b }: { b: Bookmark }) {
   const date = b.created_at.slice(0, 10);
   return (
@@ -99,6 +119,7 @@ export default function TweetCard({ b }: { b: Bookmark }) {
         </>
       )}
       {b.article ? <Article b={b} /> : null}
+      {b.reads ? <Reads b={b} /> : null}
       {b.books.length > 0 && (
         <div className="tweet-books">
           {b.books.map((bk, i) => (
