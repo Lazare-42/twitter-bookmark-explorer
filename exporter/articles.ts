@@ -8,7 +8,8 @@
  *
  * articles.json: { "<bookmarkId>": { "checked": "<iso>", "article": Article | null } }
  *   article = null → the bookmark holds no article (or it is unavailable)
- * Resumable: ids already in the out file are skipped; checkpoints every 10 posts.
+ * Resumable: ids already in the out file are skipped (except articles stored without
+ * `blocks`, which are fetched again); checkpoints every 10 posts.
  * Exit codes: 0 ok · 2 auth failure / rate-limited out · 1 other.
  */
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
@@ -28,7 +29,19 @@ export type Article = {
   preview: string;
   summary: string | null; // X's own bullet summary, when it has one
   cover: string | null;
-  text: string; // full body, markdown-ish ("# " headers, "- " list items)
+  text: string; // full body as plain text, markdown-ish ("# " headers, "- " list items) — for search + classification
+  blocks?: Block[]; // full body with structure (math, images, embeds, inline styles) — for the reader page
+};
+
+/** One rendered block of an article. Inline offsets are in UTF-16 units of `text`. */
+export type Block = {
+  type: "h1" | "h2" | "h3" | "p" | "ul" | "ol" | "quote" | "code" | "math" | "img" | "tweet" | "hr";
+  text?: string; // p/h*/li/quote/code: the text · math: the TeX source
+  styles?: { o: number; l: number; s: string }[]; // bold / italic / strikethrough ranges
+  links?: { o: number; l: number; href: string }[];
+  src?: string; // img
+  caption?: string; // img
+  tweet?: string; // tweet id of an embedded post
 };
 
 // ── TweetDetail → article ────────────────────────────────────────────────────
@@ -61,6 +74,52 @@ export function articleText(cs: any): string {
   return out.join("\n\n");
 }
 
+const BLOCK: Record<string, Block["type"]> = {
+  "header-one": "h1", "header-two": "h2", "header-three": "h3", unstyled: "p",
+  "unordered-list-item": "ul", "ordered-list-item": "ol", blockquote: "quote", "code-block": "code",
+};
+
+/** Draft.js content_state → structured blocks. Atomic blocks resolve through the
+ *  entity map: LATEX (block text = TeX), MEDIA (→ the article's media_entities),
+ *  TWEET (embedded post), DIVIDER. */
+export function articleBlocks(cs: any, mediaEntities: any[] = []): Block[] {
+  const em: Record<string, any> = {};
+  for (const e of Array.isArray(cs?.entityMap) ? cs.entityMap : Object.entries(cs?.entityMap ?? {}).map(([key, value]) => ({ key, value })))
+    em[String(e.key)] = e.value;
+  const media: Record<string, string> = {};
+  for (const m of mediaEntities) {
+    const i = m?.media_info ?? {};
+    const url = i.original_img_url ?? i.preview_image?.original_img_url;
+    if (m?.media_id && url) media[m.media_id] = url;
+  }
+  const out: Block[] = [];
+  for (const b of cs?.blocks ?? []) {
+    const ents = (b.entityRanges ?? []).map((r: any) => ({ r, e: em[String(r.key)] })).filter((x: any) => x.e);
+    if (b.type === "atomic") {
+      const e = ents[0]?.e;
+      if (!e) continue;
+      if (e.type === "LATEX" && b.text?.trim()) out.push({ type: "math", text: b.text });
+      else if (e.type === "MEDIA")
+        for (const it of e.data?.mediaItems ?? []) {
+          const src = media[it.mediaId];
+          if (src) out.push({ type: "img", src, ...(e.data?.caption ? { caption: e.data.caption } : {}) });
+        }
+      else if (e.type === "TWEET" && e.data?.tweetId) out.push({ type: "tweet", tweet: e.data.tweetId });
+      else if (e.type === "DIVIDER") out.push({ type: "hr" });
+      else if (b.text?.trim()) out.push({ type: "p", text: b.text });
+      continue;
+    }
+    if (!(b.text ?? "").trim()) continue;
+    const blk: Block = { type: BLOCK[b.type] ?? "p", text: b.text };
+    const styles = (b.inlineStyleRanges ?? []).map((r: any) => ({ o: r.offset, l: r.length, s: String(r.style).toLowerCase() }));
+    const links = ents.filter((x: any) => x.e.type === "LINK" && x.e.data?.url).map((x: any) => ({ o: x.r.offset, l: x.r.length, href: x.e.data.url }));
+    if (styles.length) blk.styles = styles;
+    if (links.length) blk.links = links;
+    out.push(blk);
+  }
+  return out;
+}
+
 function toArticle(owner: any): Article | null {
   const a = owner?.article?.article_results?.result;
   if (!a?.rest_id) return null;
@@ -72,6 +131,7 @@ function toArticle(owner: any): Article | null {
     summary: a.summary_text ?? null,
     cover: a.cover_media?.media_info?.original_img_url ?? null,
     text: a.content_state ? articleText(a.content_state) : "",
+    ...(a.content_state ? { blocks: articleBlocks(a.content_state, a.media_entities) } : {}),
   };
 }
 
@@ -96,8 +156,10 @@ async function main() {
   const dMin = Number(arg("delay-min", "3")) * 1000, dMax = Number(arg("delay-max", "7")) * 1000;
   if (!idsFile || !outFile) { console.error("usage: articles.ts --ids-file f --out articles.json [--limit N]"); process.exit(1); }
 
+  // articles fetched before `blocks` existed are fetched again for the reader page
+  const stale = (a: Article | null) => !!a && !a.blocks;
   const done: Record<string, { checked: string; article: Article | null }> = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : {};
-  let todo = readFileSync(idsFile, "utf8").split(/\s+/).filter((x) => x && !(x in done));
+  let todo = readFileSync(idsFile, "utf8").split(/\s+/).filter((x) => x && (!(x in done) || stale(done[x].article)));
   if (limit) todo = todo.slice(0, limit);
   log(`articles: ${todo.length} to check (${Object.keys(done).length} already done)`);
   if (!todo.length) return;
@@ -140,6 +202,8 @@ async function main() {
       }
       if (!body) { log(`  no TweetDetail for ${id} — skipped (retry next run)`); await sleep(jitter(dMin, dMax)); continue; }
       throttled = 0;
+      // a re-fetch that no longer finds the article keeps the old copy (marked so it isn't retried)
+      if (!article && done[id]?.article) article = { ...done[id].article!, blocks: [] };
       done[id] = { checked: new Date().toISOString(), article };
       if (article) found++;
       if (++n % 10 === 0) { save(); log(`  ${n}/${todo.length} checked, ${found} articles`); }

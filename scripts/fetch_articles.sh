@@ -8,6 +8,7 @@
 #
 # Pending = bookmarks the ingest flagged as articles, plus — for bookmarks ingested
 # before article support — likely ones: an /i/article/ link, a quote, or almost no text.
+# Articles stored before structured `blocks` existed are fetched again.
 # Shares the X browser profile with the exporter → takes the same lock.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,8 +29,9 @@ import json, os, re, sys
 enriched = json.load(open(sys.argv[1]))
 done = json.load(open(sys.argv[2])) if os.path.exists(sys.argv[2]) else {}
 def pending(b):
-    if b['id'] in done:
-        return False
+    if b['id'] in done:              # re-fetch articles stored before `blocks` existed
+        a = done[b['id']].get('article')
+        return bool(a) and 'blocks' not in a
     if 'article' in b:               # ingested with article support: exact
         return bool(b['article'])
     return (any('/i/article/' in u for u in b.get('links') or [])

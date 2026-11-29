@@ -13,7 +13,7 @@
         pname = "bookmarks-lazare";
         version = "0.1.0";
         src = ./frontend;
-        npmDepsHash = "sha256-efKgcgJU3R8W5zgwjKZHTiJXXkbM8SnXhdQOL/zaABE=";
+        npmDepsHash = "sha256-P97NqxZByLt4KP4aW1nrl/LB9SYQnlUgpHnYatB+QWE=";
         nativeBuildInputs = [ pkgs.makeWrapper ];
         env.NEXT_TELEMETRY_DISABLED = "1";
         # buildPhase runs `npm run build` (= next build) by default.

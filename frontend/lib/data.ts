@@ -8,7 +8,7 @@ export type ThreadPost = {
   links: string[];
 };
 // X Article attached to a bookmark (its own or the quoted tweet's). The body is
-// not shipped with the list — the card fetches it from /api/article/<bookmarkId>.
+// not shipped with the list — the card links to the /article/<bookmarkId> reader page.
 export type ArticleInfo = {
   id: string;
   title: string;

@@ -144,8 +144,26 @@ a.book-chip:hover { border-color: var(--accent); }
 .article-cover { width: 100%; max-height: 220px; object-fit: cover; border-radius: 6px; }
 .article-title { font-weight: 700; font-size: 16px; }
 .article-lede { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
-.article-body { margin-top: 6px; font-size: 14px; line-height: 1.55; max-height: 70vh; overflow-y: auto; padding-right: 6px; }
-.article-body p { margin: 0 0 10px; white-space: pre-wrap; }
-.article-h1 { font-weight: 700; font-size: 17px; margin: 14px 0 6px; }
-.article-h2 { font-weight: 700; font-size: 15px; margin: 12px 0 6px; }
-.article-h3 { font-weight: 600; margin: 10px 0 6px; }
+
+/* Article reader page */
+.reader { max-width: 720px; margin: 0 auto; }
+.reader-cover { width: 100%; max-height: 360px; object-fit: cover; border-radius: 8px; margin: 8px 0 12px; }
+.reader-title { font-size: 28px; line-height: 1.25; margin: 4px 0 6px; }
+.reader-summary { border-left: 3px solid var(--accent-2); padding: 6px 12px; margin: 12px 0 20px; color: var(--muted); white-space: pre-wrap; font-size: 14px; }
+.reader-body { font-size: 17px; line-height: 1.65; }
+.reader-body p, .reader-body li { white-space: pre-wrap; }
+.reader-body p { margin: 0 0 16px; }
+.reader-body h2 { font-size: 23px; margin: 32px 0 12px; }
+.reader-body h3 { font-size: 19px; margin: 26px 0 10px; }
+.reader-body h4 { font-size: 17px; margin: 20px 0 8px; }
+.reader-body ul, .reader-body ol { margin: 0 0 16px; padding-left: 24px; }
+.reader-body blockquote { border-left: 3px solid var(--border, #2a2d34); margin: 0 0 16px; padding: 2px 14px; color: var(--muted); }
+.reader-body pre { background: rgba(255, 255, 255, 0.05); padding: 10px 12px; border-radius: 6px; overflow-x: auto; font-size: 14px; }
+.reader-body a { color: var(--accent-2); }
+.reader-body figure { margin: 20px 0; }
+.reader-body figure img { width: 100%; border-radius: 6px; }
+.reader-body figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; text-align: center; }
+.reader-body hr { border: none; border-top: 1px solid var(--border, #2a2d34); margin: 24px 0; }
+.reader-math { overflow-x: auto; overflow-y: hidden; margin: 0 0 16px; padding: 4px 0; }
+.reader-embed { display: block; border: 1px solid var(--border, #2a2d34); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; text-decoration: none; }
+a.thread-toggle { text-decoration: none; }

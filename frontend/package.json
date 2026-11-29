@@ -8,6 +8,7 @@
     "start": "next start -p 3220"
   },
   "dependencies": {
+    "katex": "0.16.47",
     "next": "^15.3.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

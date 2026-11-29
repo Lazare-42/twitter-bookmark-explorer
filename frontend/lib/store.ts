@@ -28,8 +28,18 @@ function readThreads(path: string | undefined): Record<string, { thread: Bookmar
 }
 
 // articles.json (BOOKMARKS_ARTICLES, default next to BOOKMARKS_DATA):
-// { "<bookmarkId>": { checked, article: { id, title, preview, summary, cover, text } | null } }
-type StoredArticle = Omit<ArticleInfo, "chars"> & { text: string };
+// { "<bookmarkId>": { checked, article: { id, title, preview, summary, cover, text, blocks? } | null } }
+// `blocks` mirrors exporter/articles.ts `Block`: the body with math, images, embeds and inline styles.
+export type ArticleBlock = {
+  type: "h1" | "h2" | "h3" | "p" | "ul" | "ol" | "quote" | "code" | "math" | "img" | "tweet" | "hr";
+  text?: string;
+  styles?: { o: number; l: number; s: string }[];
+  links?: { o: number; l: number; href: string }[];
+  src?: string;
+  caption?: string;
+  tweet?: string;
+};
+type StoredArticle = Omit<ArticleInfo, "chars"> & { text: string; blocks?: ArticleBlock[] };
 let articleCache: { key: number; data: Record<string, StoredArticle> } | null = null;
 
 function articlesPath(): string {
@@ -52,7 +62,7 @@ function readArticles(): Record<string, StoredArticle> {
   return data;
 }
 
-/** Full article body for a bookmark (served by /api/article/<id>), or null. */
+/** Full article for a bookmark (the /article/<id> reader page), or null. */
 export function getArticle(bookmarkId: string): StoredArticle | null {
   return readArticles()[bookmarkId] ?? null;
 }
