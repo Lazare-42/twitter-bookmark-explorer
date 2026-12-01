@@ -31,20 +31,24 @@ export function htmlToBlocks(root: any, base: string): Block[] {
   const out: Block[] = [];
   // the block being filled with inline content
   let cur: Block | null = null;
+  // images met inside a paragraph / link, emitted right after it
+  let pending: Block[] = [];
   const open = (type: Block["type"]) => { flush(); cur = { type, text: "" }; };
   const flush = () => {
     const c = cur as Block | null;
     cur = null;
-    if (!c) return;
+    const imgs = pending;
+    pending = [];
+    if (!c) { out.push(...imgs); return; }
     const raw = c.text ?? "";
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
-    if (!text) return;
     const shift = (r: { o: number; l: number }) => ({ ...r, o: r.o - lead });
     const fit = (r: { o: number; l: number }) => r.l > 0 && r.o >= 0 && r.o + r.l <= text.length;
     const styles = (c.styles ?? []).map(shift).filter(fit);
     const links = (c.links ?? []).map(shift).filter(fit);
-    out.push({ type: c.type, text, ...(styles.length ? { styles } : {}), ...(links.length ? { links } : {}) });
+    if (text) out.push({ type: c.type, text, ...(styles.length ? { styles } : {}), ...(links.length ? { links } : {}) });
+    out.push(...imgs);
   };
   const ensure = () => { if (!cur) cur = { type: "p", text: "" }; return cur as Block; };
 
@@ -58,6 +62,13 @@ export function htmlToBlocks(root: any, base: string): Block[] {
     const tag = node.tagName;
     if (SKIP.has(tag) || SKIP_CLASS.test(node.getAttribute("class") ?? "")) return;
     if (tag === "BR") { ensure().text += "\n"; return; }
+    if (tag === "IMG") {
+      const src = abs(node.getAttribute("src") || node.getAttribute("data-src"), base);
+      // skip shields.io-style badges and tracking pixels
+      const orig = node.getAttribute("data-canonical-src") ?? ""; // GitHub camo proxy keeps the original here
+      if (src && !/shields\.io|badge|\b(1x1|pixel|spacer)\b/i.test(src + " " + orig)) pending.push({ type: "img", src });
+      return;
+    }
     if (tag === "MATH" || /latex|katex/.test(node.getAttribute("class") ?? "")) {
       const tx = texOf(node);
       if (tx) { ensure().text += `\\(${tx}\\)`; return; }

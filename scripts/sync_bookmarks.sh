@@ -63,7 +63,7 @@ THREADS_LIMIT="${THREADS_DAILY_LIMIT:-300}" scripts/fetch_threads.sh || \
 ARTICLES_LIMIT="${ARTICLES_DAILY_LIMIT:-100}" scripts/fetch_articles.sh || \
   notify "⚠️ bookmarks sync: article fetch failed/stopped early (journalctl --user -u bookmarks-sync)"
 # pages the bookmarks link to (Substack, blogs, papers…) + re-classification; never fatal
-LINKS_LIMIT="${LINKS_DAILY_LIMIT:-150}" scripts/fetch_links.sh || \
+LINKS_LIMIT="${LINKS_DAILY_LIMIT:-400}" scripts/fetch_links.sh || \
   notify "⚠️ bookmarks sync: link reading failed (journalctl --user -u bookmarks-sync)"
 # keep only the 7 newest raw exports (each is tens of MB)
 ls -1t "$DATA_DIR"/exports/export-*.json 2>/dev/null | tail -n +8 | xargs -r rm -f

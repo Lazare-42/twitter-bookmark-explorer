@@ -87,7 +87,8 @@ Bookmarks GraphQL    pass 1: theme + books →   reply chain through it
   that answers 429/503 is left alone until the next run. Substack posts come
   from Substack's JSON API; other pages go through Mozilla Readability. X, chat
   and app links are never fetched; YouTube, podcasts, shops and job boards only
-  give a title. Linked PDFs (up to 30 MB) are kept in `pdfs/`, and their text,
+  give a title. GitHub repos and markdown files are read through the GitHub
+  REST API (rendered README). Linked PDFs (up to 30 MB) are kept in `pdfs/`, and their text,
   from `pdftotext` (poppler), is the article. The site serves the file at
   `/pdf/<key>`.
 - `fetch_threads.sh` lists the bookmarks with no thread check yet, newest first,
@@ -150,7 +151,8 @@ ENRICHED_PATH=/path/to/data/enriched.json scripts/ingest.sh export.json
 | `SYNC_FULL=1` | sync | scroll the whole bookmark list |
 | `THREADS_DAILY_LIMIT` | sync | maximum thread fetches per sync (default 300) |
 | `ARTICLES_DAILY_LIMIT` | sync | maximum article fetches per sync (default 100) |
-| `LINKS_DAILY_LIMIT` | sync | maximum linked pages read per sync (default 150) |
+| `LINKS_DAILY_LIMIT` | sync | maximum linked pages read per sync (default 400) |
+| `GITHUB_TOKEN` | links | optional: raises the GitHub API limit (60/h without) |
 | `ENRICHED_PATH`, `COMPACT_PATH`, `STATE_PATH` | ingest | override individual data files |
 | `CLOAKBROWSER_BINARY_PATH` | exporter | use a pre-installed CloakBrowser Chromium |
 | `BOOKMARKS_DATA`, `BOOKMARKS_THREADS` | frontend | data files to serve |

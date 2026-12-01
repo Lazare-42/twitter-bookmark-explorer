@@ -192,11 +192,45 @@ async function pdfLink(r: Response, m: any, final: URL): Promise<{ meta: Omit<Li
   return { meta, body: text ? { title, byline: field("Author"), text, blocks } : null };
 }
 
+// ── GitHub: READMEs / markdown files through the REST API (github.com itself 429s
+// plain fetches). 60 requests/h unauthenticated — the 2 min host gap stays under it;
+// GITHUB_TOKEN, if set, lifts it to 5000.
+const GH_RESERVED = new Set(["orgs", "settings", "features", "topics", "collections", "marketplace", "sponsors", "login", "about", "pricing", "enterprise", "explore", "trending", "search", "apps"]);
+async function githubRead(u: URL): Promise<{ meta: Omit<LinkMeta, "checked">; body: Body | null } | "throttled" | "retry" | null> {
+  const [owner, repo, kind, ref, ...rest] = u.pathname.split("/").filter(Boolean);
+  if (!owner || !repo || GH_RESERVED.has(owner)) return null;
+  const r0 = repo.replace(/\.git$/, "");
+  const file = kind === "blob" && ref && rest.length && /\.(md|markdown|rst|txt)$/i.test(rest.at(-1)!) ? rest.join("/") : null;
+  if (kind && kind !== "tree" && !file) return null; // issues, pulls, releases… → ordinary page
+  const api = file
+    ? `https://api.github.com/repos/${owner}/${r0}/contents/${file}?ref=${encodeURIComponent(ref!)}`
+    : `https://api.github.com/repos/${owner}/${r0}/readme`;
+  const headers: Record<string, string> = { "user-agent": "bookmarks-reader", accept: "application/vnd.github.html+json", "x-github-api-version": "2022-11-28" };
+  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  let r: Response;
+  try { r = await fetch(api, { headers, signal: AbortSignal.timeout(30_000) }); } catch { return "retry"; }
+  if (r.status === 429 || (r.status === 403 && r.headers.get("x-ratelimit-remaining") === "0")) return "throttled";
+  const base = { url: u.href, final: null, site: "GitHub", title: `${owner}/${r0}${file ? ` · ${file}` : ""}`, description: null, image: null, chars: 0 };
+  if (!r.ok) return { meta: { ...base, kind: r.status === 404 ? "page" : "error", note: `GitHub API ${r.status}` }, body: null };
+  const html = await r.text();
+  const { document } = parseHTML(`<!doctype html><html><body><div id="r">${html}</div></body></html>`);
+  // relative images / links in a README are relative to the file in the repo
+  const dir = file && file.includes("/") ? file.split("/").slice(0, -1).join("/") + "/" : "";
+  const blocks = htmlToBlocks(document.getElementById("r"), `https://github.com/${owner}/${r0}/raw/${ref ?? "HEAD"}/${dir}`);
+  const text = blocksText(blocks);
+  if (text.length < 300) return { meta: { ...base, kind: "page", note: "short README" }, body: null };
+  return { meta: { ...base, kind: "article", chars: text.length }, body: { title: base.title, byline: owner, text, blocks } };
+}
+
 async function readLink(url: string): Promise<{ meta: Omit<LinkMeta, "checked">; body: Body | null } | "throttled" | "retry"> {
   const base = { url, final: null, site: null, title: null, description: null, image: null, chars: 0 };
   let u: URL;
   try { u = new URL(url); } catch { return { meta: { ...base, kind: "error", note: "bad url" }, body: null }; }
   if (SKIP_HOST.test(u.hostname)) return { meta: { ...base, kind: "skip", note: "skipped host" }, body: null };
+  if (u.hostname === "github.com" || u.hostname === "www.github.com") {
+    const gh = await githubRead(u);
+    if (gh) return gh;
+  }
   if (!(await robotsAllows(u))) return { meta: { ...base, kind: "skip", note: "robots.txt" }, body: null };
   let r: Response;
   try {
@@ -245,7 +279,9 @@ async function main() {
   pdfDir = join(dir, "pdfs");
   mkdirSync(pdfDir, { recursive: true });
   // PDFs met before PDF support were only noted — read them again
-  const stale = (x: LinkMeta) => x.kind === "page" && x.note === "application/pdf";
+  const stale = (x: LinkMeta) =>
+    (x.kind === "page" && x.note === "application/pdf") ||
+    (/^https?:\/\/(www\.)?github\.com\//.test(x.url) && x.site !== "GitHub" && x.kind !== "skip");
   const done: Record<string, LinkMeta> = existsSync(idx) ? JSON.parse(readFileSync(idx, "utf8")) : {};
   const save = () => { writeFileSync(idx + ".tmp", JSON.stringify(done)); renameSync(idx + ".tmp", idx); };
 

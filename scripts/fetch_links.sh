@@ -28,7 +28,9 @@ seen = set()
 for b in sorted(enriched, key=lambda x: x['created_at'], reverse=True):   # newest first
     for u in bookmark_links(b, threads):
         d = done.get(link_key(u))
-        stale = d and d['kind'] == 'page' and d.get('note') == 'application/pdf'   # met before PDF support
+        stale = d and ((d['kind'] == 'page' and d.get('note') == 'application/pdf')   # met before PDF support
+                       or (u.split('/')[2].removeprefix('www.') == 'github.com'          # read before the GitHub API path
+                           and d.get('site') != 'GitHub' and d['kind'] != 'skip'))
         if u.startswith('http') and u not in seen and (not d or stale):
             seen.add(u)
             print(u)
