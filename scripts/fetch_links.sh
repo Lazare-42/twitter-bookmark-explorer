@@ -36,7 +36,7 @@ PY
 echo "pending links: $(wc -l < "$DATA_DIR/link-urls.txt")"
 
 [ -d exporter/node_modules/@mozilla/readability ] || (cd exporter && npm install --no-audit --no-fund)
-(cd exporter && ./node_modules/.bin/tsx links.ts --urls-file "$DATA_DIR/link-urls.txt" --out-dir "$DATA_DIR" ${LINKS_LIMIT:+--limit "$LINKS_LIMIT"})
+(cd exporter && NODE_OPTIONS="--max-old-space-size=768 ${NODE_OPTIONS:-}" ./node_modules/.bin/tsx links.ts --urls-file "$DATA_DIR/link-urls.txt" --out-dir "$DATA_DIR" ${LINKS_LIMIT:+--limit "$LINKS_LIMIT"})
 
 # re-classify bookmarks on the article they link to (same pass as X Articles)
 source scripts/run_batches.sh
