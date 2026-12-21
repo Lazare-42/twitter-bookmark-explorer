@@ -1,6 +1,6 @@
 /**
  * Thread fetcher — for each bookmarked post, open its status page in the logged-in
- * persistent profile, capture the page's own `TweetDetail` GraphQL response, and
+ * persistent profile, read the conversation it renders (TweetDetail, server-rendered since Dec 2026), and
  * extract the AUTHOR'S thread (self-reply chain through the bookmarked post).
  *
  *   tsx threads.ts --ids-file ids.txt --out threads.json [--limit N] [--delay-min 3 --delay-max 7]
@@ -14,6 +14,7 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadStatus } from "./xshape.ts";
 import { AuthError, ensureSession, jitter, launch, log, sleep, toRecord } from "./export.ts";
 
 function arg(name: string, def = ""): string {
@@ -97,18 +98,14 @@ async function main() {
     for (const id of todo) {
       // a long-lived x.com tab keeps growing (SPA caches + captured responses) → recycle it
       if (++visits % 50 === 0) { const fresh = await ctx.newPage(); await page.close().catch(() => {}); page = fresh; }
-      let body: any = null, status = 0;
-      const wait = page.waitForResponse((r: any) => /\/i\/api\/graphql\/[^/]+\/TweetDetail/.test(r.url()), { timeout: 25_000 }).catch(() => null);
-      await page.goto(`https://x.com/i/status/${id}`, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(() => {});
-      const res = await wait;
-      if (res) { status = res.status(); body = await res.json().catch(() => null); }
-      if (status === 429 || (!res && (await page.locator("text=/rate limit/i").count().catch(() => 0)))) {
+      const { status, body } = await loadStatus(page, id);
+      if (status === 429 || (!body && (await page.locator("text=/rate limit/i").count().catch(() => 0)))) {
         if (++throttled >= 3) { save(); throw new AuthError("rate-limited by X (3x) — resume later"); }
         log(`  429 on ${id} — backing off 15 min (${throttled}/3)`);
         await sleep(15 * 60_000);
         continue; // retry later run; not marked done
       }
-      if (!res) { log(`  no TweetDetail for ${id} — skipped (retry next run)`); await sleep(jitter(dMin, dMax)); continue; }
+      if (!body) { log(`  no conversation data for ${id} — skipped (retry next run)`); await sleep(jitter(dMin, dMax)); continue; }
       throttled = 0;
       const thread = body ? extractThread(body, id) : null;
       done[id] = { checked: new Date().toISOString(), thread };

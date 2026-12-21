@@ -11,8 +11,10 @@
  *     password → [2FA / email code]). TOTP is computed locally when
  *     X_TOTP_SECRET is set; any other code is requested over Signal
  *     (signal-agent /ask-secret) and typed straight into the page.
- *  3. Capture the page's own `Bookmarks` GraphQL responses while scrolling, stop
- *     once a whole response page is already known (--known) or nothing new loads.
+ *  3. Capture the bookmark pages while scrolling: the first one is server-rendered
+ *     into the /i/history document, later ones come from the `BookmarkTimeline`
+ *     GraphQL query (see xshape.ts for X's Dec 2026 rewrite). Stop once a whole
+ *     page is already known (--known) or nothing new loads.
  *  4. Write records in the twitter-web-exporter shape (what ingest_prep.py reads).
  *
  * Exit codes: 0 ok · 2 auth failure (needs the human) · 1 other error.
@@ -20,6 +22,7 @@
  * Env: X_USERNAME, X_PASSWORD, [X_EMAIL], [X_TOTP_SECRET], [X_PROFILE],
  *      [HEADLESS=1], [ARM_TOKEN_FILE], [SIGNAL_ASK_SECRET_URL]
  */
+import { graphqlName, normalizeBody, ssrBodies } from "./xshape.ts";
 import { createHmac } from "node:crypto";
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -288,11 +291,8 @@ async function main() {
 
     const records = new Map<string, any>();
     let pagesSeen = 0, knownStreak = 0, allKnownPage = false;
-    page.on("response", async (res: any) => {
-      if (!/\/i\/api\/graphql\/[^/]+\/Bookmarks(\?|$)/.test(res.url())) return;
-      try {
-        const body = await res.json();
-        const tweets = tweetsOf(body).map(toRecord).filter(Boolean);
+    const takePage = (body: any) => {
+        const tweets = tweetsOf(normalizeBody(body)).map(toRecord).filter(Boolean);
         pagesSeen++;
         let fresh = 0;
         for (const r of tweets) { if (!records.has(r.id)) { records.set(r.id, r); if (!known.has(r.id)) fresh++; } }
@@ -301,6 +301,17 @@ async function main() {
         // run can leave unseen bookmarks behind it) — require a streak
         knownStreak = tweets.length && fresh === 0 ? knownStreak + 1 : 0;
         if (!FULL && knownStreak >= KNOWN_STREAK_STOP) allKnownPage = true;
+    };
+    page.on("response", async (res: any) => {
+      try {
+        // the first page is server-rendered into the document (/i/bookmarks → /i/history)
+        if (res.request().resourceType() === "document" && /\/i\/(history|bookmarks)/.test(res.url()) && res.status() === 200) {
+          for (const b of ssrBodies(await res.text())) if (b.data?.bookmark_timeline_v2) takePage(b);
+          return;
+        }
+        // later pages: the `BookmarkTimeline` GraphQL query (`Bookmarks` before Dec 2026)
+        const name = graphqlName(res.url());
+        if (name === "Bookmarks" || name === "BookmarkTimeline") takePage(await res.json());
       } catch { /* non-JSON / aborted */ }
     });
 
@@ -314,7 +325,7 @@ async function main() {
       await sleep(jitter(1800, 3200));
       if (records.size === last) idle++; else { idle = 0; last = records.size; }
     }
-    if (pagesSeen === 0) throw new AuthError("no Bookmarks API response seen (session invalid or X changed)");
+    if (pagesSeen === 0) throw new AuthError("no bookmarks page seen, neither server-rendered nor BookmarkTimeline (session invalid or X changed)");
 
     mkdirSync(dirname(OUT), { recursive: true });
     const tmp = OUT + ".tmp";

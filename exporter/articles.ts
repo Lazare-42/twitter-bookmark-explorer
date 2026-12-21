@@ -1,7 +1,7 @@
 /**
  * X Article fetcher — for each bookmark that is (or quotes) an X Article, open its
  * status page in the logged-in persistent profile, capture the page's own
- * `TweetDetail` GraphQL response, and keep the article's title, X's summary and
+ * conversation (TweetDetail, server-rendered since Dec 2026), and keep the article's title, X's summary and
  * the full body as plain text. The bookmarks export only carries a ~200-char preview.
  *
  *   tsx articles.ts --ids-file ids.txt --out articles.json [--limit N] [--delay-min 3 --delay-max 7]
@@ -16,6 +16,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AuthError, ensureSession, jitter, launch, log, sleep } from "./export.ts";
+import { loadStatus } from "./xshape.ts";
 
 function arg(name: string, def = ""): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -52,7 +53,12 @@ function collectTweets(node: any, out: Map<string, any>): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) { for (const x of node) collectTweets(x, out); return; }
   const r = node.tweet_results?.result ?? node.result;
-  if (r && typeof r === "object") { const t = unwrap(r); if (t?.rest_id && t.legacy) out.set(t.rest_id, t); }
+  if (r && typeof r === "object") {
+    const t = unwrap(r);
+    // the same tweet can appear several times; keep the copy that carries the article body
+    const has = (x: any) => !!x?.article?.article_results?.result?.content_state;
+    if (t?.rest_id && (t.legacy || has(t)) && (!out.has(t.rest_id) || (has(t) && !has(out.get(t.rest_id))))) out.set(t.rest_id, t);
+  }
   for (const k of Object.keys(node)) collectTweets(node[k], out);
 }
 
@@ -175,11 +181,9 @@ async function main() {
     const detail = async (id: string): Promise<any | "429" | null> => {
       // a long-lived x.com tab keeps growing (SPA caches + captured responses) → recycle it
       if (++visits % 50 === 0) { const fresh = await ctx.newPage(); await page.close().catch(() => {}); page = fresh; }
-      const wait = page.waitForResponse((r: any) => /\/i\/api\/graphql\/[^/]+\/TweetDetail/.test(r.url()), { timeout: 25_000 }).catch(() => null);
-      await page.goto(`https://x.com/i/status/${id}`, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(() => {});
-      const res = await wait;
-      if (res?.status() === 429 || (!res && (await page.locator("text=/rate limit/i").count().catch(() => 0)))) return "429";
-      return res ? await res.json().catch(() => null) : null;
+      const { status, body } = await loadStatus(page, id);
+      if (status === 429 || (!body && (await page.locator("text=/rate limit/i").count().catch(() => 0)))) return "429";
+      return body;
     };
     let n = 0, found = 0;
     for (let k = 0; k < todo.length; k++) {
@@ -200,7 +204,7 @@ async function main() {
         k--; // retry the same id
         continue;
       }
-      if (!body) { log(`  no TweetDetail for ${id} — skipped (retry next run)`); await sleep(jitter(dMin, dMax)); continue; }
+      if (!body) { log(`  no conversation data for ${id} — skipped (retry next run)`); await sleep(jitter(dMin, dMax)); continue; }
       throttled = 0;
       // a re-fetch that no longer finds the article keeps the old copy (marked so it isn't retried)
       if (!article && done[id]?.article) article = { ...done[id].article!, blocks: [] };
