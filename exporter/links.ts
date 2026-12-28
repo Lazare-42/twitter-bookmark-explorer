@@ -123,7 +123,9 @@ async function substackPost(final: URL, doc: any): Promise<(Body & { paywalled: 
 function readable(html: string, url: string): Body | null {
   const { document } = parseHTML(html);
   // Readability needs a base for relative links
-  const a = new Readability(document as any, { charThreshold: 500, keepClasses: true }).parse();
+  // Readability throws on some linkedom trees (null tagName in _grabArticle): no article
+  let a: ReturnType<Readability["parse"]> = null;
+  try { a = new Readability(document as any, { charThreshold: 500, keepClasses: true }).parse(); } catch { return null; }
   if (!a?.content) return null;
   const { document: d2 } = parseHTML(`<!doctype html><html><body><div id="r">${a.content}</div></body></html>`);
   const blocks = htmlToBlocks(d2.getElementById("r"), url);
