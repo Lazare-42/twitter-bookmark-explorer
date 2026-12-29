@@ -11,6 +11,13 @@
 
 * { box-sizing: border-box; }
 
+html {
+  color-scheme: dark;
+  /* iOS Safari: no font inflation in landscape */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -18,7 +25,10 @@ html, body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   line-height: 1.5;
+  /* long URLs in titles and text wrap instead of widening the page */
+  overflow-wrap: break-word;
 }
+img { max-width: 100%; height: auto; }
 
 a { color: inherit; text-decoration: none; }
 
@@ -72,7 +82,7 @@ a { color: inherit; text-decoration: none; }
 }
 .tweet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .tweet-head img { width: 36px; height: 36px; border-radius: 50%; }
-.tweet-head .who { display: flex; flex-direction: column; }
+.tweet-head .who { display: flex; flex-direction: column; min-width: 0; }
 .tweet-head .who .name { font-weight: 600; font-size: 14px; }
 .tweet-head .who .handle { color: var(--muted); font-size: 13px; }
 .tweet-head .meta { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
@@ -99,7 +109,8 @@ a.book-chip:hover { border-color: var(--accent); }
 .book-table .title a:hover { text-decoration: underline; }
 .book-table .buy { font-size: 12px; opacity: 0.7; }
 
-.book-table { width: 100%; border-collapse: collapse; margin-bottom: 40px; }
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 40px; }
+.book-table { width: 100%; border-collapse: collapse; }
 .book-table th, .book-table td {
   text-align: left;
   padding: 10px 12px;
@@ -122,7 +133,7 @@ a.book-chip:hover { border-color: var(--accent); }
   border-radius: 8px;
   color: var(--text);
   padding: 10px 14px;
-  font-size: 14px;
+  font-size: 16px; /* under 16px, iOS Safari zooms in on focus */
   margin-bottom: 18px;
 }
 .filter-input:focus { outline: none; border-color: var(--accent-2); }
@@ -148,9 +159,9 @@ a.book-chip:hover { border-color: var(--accent); }
 /* Article reader page */
 .reader { max-width: 720px; margin: 0 auto; }
 .reader-cover { width: 100%; max-height: 360px; object-fit: cover; border-radius: 8px; margin: 8px 0 12px; }
-.reader-title { font-size: 28px; line-height: 1.25; margin: 4px 0 6px; }
+.reader-title { font-size: 28px; line-height: 1.25; margin: 4px 0 6px; overflow-wrap: anywhere; }
 .reader-summary { border-left: 3px solid var(--accent-2); padding: 6px 12px; margin: 12px 0 20px; color: var(--muted); white-space: pre-wrap; font-size: 14px; }
-.reader-body { font-size: 17px; line-height: 1.65; }
+.reader-body { font-size: 17px; line-height: 1.65; overflow-wrap: anywhere; }
 .reader-body p, .reader-body li { white-space: pre-wrap; }
 .reader-body p { margin: 0 0 16px; }
 .reader-body h2 { font-size: 23px; margin: 32px 0 12px; }
@@ -177,3 +188,25 @@ a.thread-toggle { text-decoration: none; }
 .read-site { color: var(--accent-2); font-size: 12px; font-weight: 600; }
 .read-title { font-weight: 700; font-size: 14px; margin-top: 2px; }
 .read-desc { color: var(--muted); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* phones */
+@media (max-width: 600px) {
+  .container { padding: 0 14px 60px; }
+  .site-header { padding: 16px 0 12px; margin-bottom: 18px; gap: 16px; }
+  .page-title { font-size: 21px; }
+  .theme-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .theme-card { padding: 14px; }
+  .tweet-card { padding: 12px 14px; }
+  .tweet-text { font-size: 15px; }
+  .reader-title { font-size: 24px; }
+  .reader-body { font-size: 17px; line-height: 1.6; }
+  .reader-body ul, .reader-body ol { padding-left: 20px; }
+  .book-table th, .book-table td { padding: 8px 8px; font-size: 14px; }
+  .read-card img { width: 56px; height: 56px; }
+}
+/* no sticky hover colours after a tap on touch screens */
+@media (hover: none) {
+  .theme-card:hover { border-color: var(--border); }
+  .theme-card.books:hover { border-color: var(--accent); }
+  .read-card:hover { border-color: var(--border, #2a2d34); }
+}

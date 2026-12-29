@@ -16,6 +16,7 @@ export default function BooksPage() {
         from text and cover photos).
       </p>
 
+      <div className="table-scroll">
       <table className="book-table">
         <thead>
           <tr>
@@ -49,6 +50,7 @@ export default function BooksPage() {
           ))}
         </tbody>
       </table>
+      </div>
 
       <h3 className="section-title">All book-recommendation tweets</h3>
       <FilteredTweetList items={recs} />
