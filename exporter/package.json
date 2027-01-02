@@ -4,7 +4,8 @@
   "type": "module",
   "description": "Logs into X with stealth Chromium (cloakbrowser) and exports bookmarks in the twitter-web-exporter JSON shape that scripts/ingest.sh consumes.",
   "scripts": {
-    "export": "tsx export.ts"
+    "export": "tsx export.ts",
+    "test": "bun test"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
