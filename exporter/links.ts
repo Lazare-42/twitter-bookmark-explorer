@@ -22,6 +22,7 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import type { Block } from "./articles.ts";
 import { blocksText, htmlToBlocks } from "./html2blocks.ts";
+import { assertPublicUrl, guardedFetch } from "./netguard.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const jitter = (a: number, b: number) => a + Math.random() * (b - a);
@@ -66,7 +67,7 @@ async function robotsAllows(u: URL): Promise<boolean> {
   if (!robotsCache.has(u.origin)) {
     let rules: { allow: string[]; deny: string[] } | null = null;
     try {
-      const r = await fetch(`${u.origin}/robots.txt`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(15_000) });
+      const r = await guardedFetch(`${u.origin}/robots.txt`, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(15_000) });
       if (r.ok) {
         rules = { allow: [], deny: [] };
         let star = false;
@@ -107,7 +108,7 @@ async function substackPost(final: URL, doc: any): Promise<(Body & { paywalled: 
   const isSubstack = /substack\.com$/.test(final.hostname) || /substackcdn\.com/.test(doc.querySelector('link[rel="preconnect"],script[src*="substackcdn"],link[href*="substackcdn"]')?.outerHTML ?? "") || meta(doc, "generator") === "Substack";
   const slug = /^\/p\/([^/?#]+)/.exec(final.pathname)?.[1];
   if (!isSubstack || !slug) return null;
-  const r = await fetch(`${final.origin}/api/v1/posts/${slug}`, { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  const r = await guardedFetch(`${final.origin}/api/v1/posts/${slug}`, { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
   if (!r.ok) return null;
   const p: any = await r.json();
   if (!p?.body_html) return null;
@@ -233,10 +234,11 @@ async function readLink(url: string): Promise<{ meta: Omit<LinkMeta, "checked">;
     const gh = await githubRead(u);
     if (gh) return gh;
   }
+  try { await assertPublicUrl(u); } catch { return { meta: { ...base, kind: "skip", note: "non-public host" }, body: null }; }
   if (!(await robotsAllows(u))) return { meta: { ...base, kind: "skip", note: "robots.txt" }, body: null };
   let r: Response;
   try {
-    r = await fetch(u, { redirect: "follow", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en,fr;q=0.8" }, signal: AbortSignal.timeout(30_000) });
+    r = await guardedFetch(u, { headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en,fr;q=0.8" }, signal: AbortSignal.timeout(30_000) });
   } catch (e: any) {
     return "retry";
   }
