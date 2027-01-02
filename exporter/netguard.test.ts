@@ -1,6 +1,6 @@
 // bun test exporter/
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { gzipSync } from "node:zlib";
 import { readLink } from "./links.ts";
 import { BlockedUrlError, _setAddressPolicy, _setResolver, assertPublicUrl, guardedFetch, isBlockedIp } from "./netguard.ts";
@@ -11,7 +11,7 @@ describe("isBlockedIp", () => {
     "192.0.1.1", "192.0.3.1", "172.15.255.255", "172.32.0.1", "100.63.255.255", "100.128.0.1",
     "198.17.255.255", "198.20.0.1", "8.8.8.8", "1.1.1.1", "223.255.255.255",
     "2606:4700:4700::1111", "2a00:1450:4007:80e::200e", "2001:4860:4860::8888",
-    "::ffff:8.8.8.8", "::ffff:808:808", "64:ff9b::808:808", "2002:808:808::1",
+    "64:ff9b::808:808", "64:ff9b::8.8.8.8", // NAT64 to a public IPv4
   ];
   const blocked = [
     "0.0.0.0", "0.1.2.3", "10.0.0.1", "127.0.0.1", "127.255.255.255", "100.64.0.1", "100.127.255.255",
@@ -26,6 +26,9 @@ describe("isBlockedIp", () => {
     "::ffff:127.0.0.1", "[::ffff:7f00:1]", "::ffff:7f00:1", "::ffff:169.254.169.254", "::ffff:a9fe:a9fe",
     "::127.0.0.1", "::7f00:1", "::ffff:0:127.0.0.1", "::ffff:0:7f00:1", "64:ff9b::127.0.0.1",
     "64:ff9b::a00:1", "2002:7f00:1::1", "2002:c0a8:101::", "0:0:0:0:0:ffff:127.0.0.1",
+    // mapped / translated / compatible / 6to4 are refused even with a public IPv4 inside
+    "::ffff:8.8.8.8", "::ffff:808:808", "::ffff:0:8.8.8.8", "::ffff:0:808:808", "::8.8.8.8", "::808:808",
+    "2002:808:808::1", "2002::", "2002:ffff:ffff::1", "64:ff9b:1::8.8.8.8", "64:ff9b:0:1::808:808",
     // garbage
     "", "localhost", "1.2.3", "1.2.3.256", "::ffff:1.2.3.999", "1::2::3", "zzzz::1",
   ];
@@ -71,10 +74,42 @@ describe("guardedFetch against a local server", () => {
   let port = 0;
   let hits: string[] = [];
   const lookups: string[] = [];
+  const seenHeaders: IncomingHttpHeaders[] = [];
+  let dripClosedAt = 0;
+  let dripSent = 0;
+  const bomb = gzipSync(Buffer.alloc(64_000_000, 0)); // ~62 KB compressed, 64 MB decoded
   beforeAll(async () => {
     server = createServer((req, res) => {
       hits.push(`${req.headers.host}${req.url}`);
+      seenHeaders.push(req.headers);
       const u = req.url ?? "/";
+      if (u === "/drip") {
+        // 200 x 1 KB chunks, 10 ms apart (~2 s) unless the client closes first.
+        res.writeHead(200, { "content-type": "text/plain" });
+        dripSent = 0;
+        const t = setInterval(() => {
+          if (dripSent++ >= 200) { clearInterval(t); return res.end(); }
+          res.write(Buffer.alloc(1000, 97));
+        }, 10);
+        res.on("close", () => { clearInterval(t); dripClosedAt = Date.now(); });
+        return;
+      }
+      if (u === "/bomb") {
+        // ~62 x 1 KB compressed chunks (~1 MB decoded each), 20 ms apart (~1.2 s).
+        res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
+        dripSent = 0;
+        let off = 0;
+        const t = setInterval(() => {
+          if (off >= bomb.length) { clearInterval(t); return res.end(); }
+          res.write(bomb.subarray(off, off + 1000));
+          off += 1000;
+          dripSent++;
+        }, 20);
+        res.on("close", () => { clearInterval(t); dripClosedAt = Date.now(); });
+        return;
+      }
+      if (u === "/redirect-cross") { res.writeHead(302, { location: `http://other.test:${port}/landing` }); return res.end(); }
+      if (u === "/redirect-same") { res.writeHead(302, { location: "/landing" }); return res.end(); }
       if (u === "/redirect-private") { res.writeHead(302, { location: `http://private.test:${port}/secret` }); return res.end(); }
       if (u === "/redirect-literal") { res.writeHead(302, { location: "http://10.0.0.1/" }); return res.end(); }
       if (u === "/redirect-public") { res.writeHead(301, { location: "/final" }); return res.end(); }
@@ -145,6 +180,54 @@ describe("guardedFetch against a local server", () => {
     expect(await (await guardedFetch(`http://pub.test:${port}/gzip`)).text()).toBe("hello gzip");
     const big = await (await guardedFetch(`http://pub.test:${port}/big`, { maxBytes: 1000 })).arrayBuffer();
     expect(big.byteLength).toBe(1001);
+  });
+
+  test("closes the connection as soon as the cap is passed (chunked drip)", async () => {
+    setup();
+    dripClosedAt = 0;
+    const start = Date.now();
+    const r = await guardedFetch(`http://pub.test:${port}/drip`, { maxBytes: 1000 });
+    const buf = await r.arrayBuffer();
+    expect(buf.byteLength).toBe(1001);
+    for (let i = 0; i < 50 && !dripClosedAt; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(dripClosedAt).toBeGreaterThan(0);
+    expect(dripClosedAt - start).toBeLessThan(1000); // the full drip takes ~2 s
+    expect(dripSent).toBeLessThan(50);
+  });
+
+  test("gzip bomb: decoded body is capped and the stream is torn down", async () => {
+    setup();
+    dripClosedAt = 0;
+    const start = Date.now();
+    const r = await guardedFetch(`http://pub.test:${port}/bomb`, { maxBytes: 100_000 });
+    const buf = await r.arrayBuffer();
+    expect(buf.byteLength).toBe(100_001);
+    for (let i = 0; i < 50 && !dripClosedAt; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(dripClosedAt).toBeGreaterThan(0);
+    expect(dripClosedAt - start).toBeLessThan(600);
+    expect(dripSent).toBeLessThan(20);
+  });
+
+  test("drops credential headers on a cross-origin redirect, keeps them same-origin", async () => {
+    setup();
+    seenHeaders.length = 0;
+    const creds = { Authorization: "Bearer x", Cookie: "a=b", "Proxy-Authorization": "Basic y", "X-Keep": "1" };
+    await (await guardedFetch(`http://pub.test:${port}/redirect-cross`, { headers: creds })).text();
+    expect(hits).toEqual([`pub.test:${port}/redirect-cross`, `other.test:${port}/landing`]);
+    expect(seenHeaders[0]).toMatchObject({ authorization: "Bearer x", cookie: "a=b", "proxy-authorization": "Basic y" });
+    expect(seenHeaders[1].authorization).toBeUndefined();
+    expect(seenHeaders[1].cookie).toBeUndefined();
+    expect(seenHeaders[1]["proxy-authorization"]).toBeUndefined();
+    expect(seenHeaders[1]["x-keep"]).toBe("1");
+    seenHeaders.length = 0;
+    await (await guardedFetch(`http://pub.test:${port}/redirect-same`, { headers: creds })).text();
+    expect(seenHeaders[1]).toMatchObject({ authorization: "Bearer x", cookie: "a=b" });
+  });
+
+  test("a caller-supplied Host header (any case) cannot override the target host", async () => {
+    setup();
+    await (await guardedFetch(`http://pub.test:${port}/h`, { headers: { HOST: "evil.test" } })).text();
+    expect(hits).toEqual([`pub.test:${port}/h`]);
   });
 
   test("readLink: blocked redirect is a recorded skip", async () => {

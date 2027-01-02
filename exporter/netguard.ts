@@ -5,14 +5,18 @@
  * guardedFetch():
  *  - http/https only, no credentials in the URL;
  *  - resolves the hostname once, refuses the request if ANY answer is a
- *    non-public address (IANA special-purpose IPv4/IPv6 ranges, IPv4 embedded
- *    in IPv6 via mapped / compatible / SIIT / NAT64 / 6to4 forms, zone IDs),
+ *    non-public address (IANA special-purpose IPv4/IPv6 ranges; IPv4 embedded
+ *    in IPv6 via mapped / compatible / SIIT / 6to4 forms is refused outright,
+ *    NAT64 64:ff9b::/96 is judged by its embedded IPv4; zone IDs),
  *    then connects to that validated address itself (TLS SNI and certificate
  *    check still use the hostname), so a second DNS answer cannot be swapped in
  *    between the check and the connect;
  *  - follows redirects by hand (max 5), re-resolving and re-validating every hop;
+ *    authorization / cookie / proxy-authorization headers are dropped when a
+ *    hop changes origin;
  *  - decompresses gzip/deflate/br and caps the decoded body at `maxBytes`
- *    (the stream ends after maxBytes + 1 bytes, so callers' size checks fire).
+ *    (the stream ends after maxBytes + 1 bytes, so callers' size checks fire,
+ *    and the decoder, response and socket are destroyed at that point).
  *
  * Errors: BlockedUrlError = the target is not allowed (permanent, safe to record
  * as a skip); anything else (DNS failure, timeout, reset) is transient.
@@ -103,16 +107,17 @@ function v6Blocked(g: number[]): boolean {
   const zero = (from: number, to: number) => g.slice(from, to).every((x) => x === 0);
   // ::/96 — unspecified, loopback, deprecated IPv4-compatible: all non-public
   if (zero(0, 6)) return true;
-  // ::ffff:0:0/96 IPv4-mapped → judge the embedded IPv4
-  if (zero(0, 5) && g[5] === 0xffff) return v4IntBlocked(v4At(6));
-  // ::ffff:0:0:0/96 SIIT IPv4-translated → judge the embedded IPv4
-  if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return v4IntBlocked(v4At(6));
-  // 64:ff9b::/96 NAT64 well-known prefix → judge the embedded IPv4
+  // ::ffff:0:0/96 IPv4-mapped and ::ffff:0:0:0/96 SIIT IPv4-translated: no
+  // resolver hands these out for a public host, refuse them outright.
+  if (zero(0, 5) && g[5] === 0xffff) return true;
+  if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return true;
+  // 64:ff9b::/96 NAT64 well-known prefix: the gateway connects to the
+  // embedded IPv4, so judge that address (same rule as the IPv4 path).
   if (g[0] === 0x64 && g[1] === 0xff9b && zero(2, 6)) return v4IntBlocked(v4At(6));
-  // 64:ff9b:1::/48 local-use NAT64
-  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;
-  // 2002::/16 6to4 → judge the embedded IPv4
-  if (g[0] === 0x2002) return v4IntBlocked(v4At(1));
+  // Rest of 64:ff9b::/32, incl. 64:ff9b:1::/48 local-use NAT64: refused.
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true;
+  // 2002::/16 6to4 reaches an embedded IPv4 through a relay: refused outright.
+  if (g[0] === 0x2002) return true;
   // Only 2000::/3 global unicast is public; everything else (ULA fc00::/7,
   // link-local fe80::/10, site-local fec0::/10, multicast ff00::/8, discard
   // 100::/64, unallocated space) is refused.
@@ -194,28 +199,46 @@ export type GuardedInit = {
   maxBytes?: number;
 };
 
-function capped(max: number): Transform {
+/**
+ * Passes through at most max + 1 bytes, then ends the stream and calls
+ * `onLimit` once (used to tear down the decoder, response and socket so the
+ * peer cannot keep the connection busy).
+ */
+function capped(max: number, onLimit: () => void): Transform {
   let seen = 0;
+  let done = false;
   return new Transform({
     transform(chunk: Buffer, _enc, cb) {
-      if (seen > max) return cb();
+      if (done) return cb();
       const room = max + 1 - seen;
       seen += chunk.length;
-      if (chunk.length > room) {
+      if (chunk.length >= room) {
+        done = true;
         this.push(chunk.subarray(0, room));
         this.push(null);
-        return cb();
+        cb();
+        onLimit();
+        return;
       }
       cb(null, chunk);
     },
   });
 }
 
+/** Lowercases header names (later duplicates win) so overrides and stripping are reliable. */
+function lowerHeaders(h: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h ?? {})) out[k.toLowerCase()] = v;
+  return out;
+}
+
+const CROSS_ORIGIN_STRIPPED = ["authorization", "cookie", "proxy-authorization"];
+
 function requestOnce(t: ResolvedTarget, init: GuardedInit): Promise<IncomingMessage> {
   const { url, address, family } = t;
   const https = url.protocol === "https:";
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
-  const headers: Record<string, string> = { "accept-encoding": "gzip, deflate, br", ...init.headers, host: url.host };
+  const headers: Record<string, string> = { "accept-encoding": "gzip, deflate, br", ...lowerHeaders(init.headers), host: url.host };
   return new Promise((resolve, reject) => {
     const req = (https ? httpsRequest : httpRequest)({
       host: address, // connect to the validated address, not a fresh DNS answer
@@ -245,14 +268,26 @@ function toResponse(res: IncomingMessage, url: URL, maxBytes: number): Response 
   let body: Readable = res;
   const enc = (headers.get("content-encoding") ?? "").trim().toLowerCase();
   const dec = enc === "gzip" || enc === "x-gzip" ? createGunzip() : enc === "deflate" ? createInflate() : enc === "br" ? createBrotliDecompress() : null;
+  let limited = false;
+  const cap = capped(maxBytes, () => {
+    // Past the cap: stop reading, drop the decoder and close the connection.
+    limited = true;
+    res.unpipe();
+    dec?.unpipe();
+    dec?.destroy();
+    res.destroy();
+    res.socket?.destroy();
+    // Finish the writable side too, or Node's Readable.toWeb never closes the body.
+    cap.end();
+  });
+  const fail = (e: Error) => { if (!limited) cap.destroy(e); };
   if (dec) {
     body = res.pipe(dec);
-    res.on("error", (e) => dec.destroy(e));
+    res.on("error", (e) => { if (!limited) dec.destroy(e); });
     headers.delete("content-encoding");
     headers.delete("content-length");
   }
-  const cap = capped(maxBytes);
-  body.on("error", (e) => cap.destroy(e));
+  body.on("error", fail);
   body = body.pipe(cap);
   let out: Response;
   if (nullBody) {
@@ -273,15 +308,22 @@ function toResponse(res: IncomingMessage, url: URL, maxBytes: number): Response 
 export async function guardedFetch(input: string | URL, init: GuardedInit = {}): Promise<Response> {
   const maxBytes = init.maxBytes ?? DEFAULT_MAX_BYTES;
   let target = await resolvePublicUrl(input);
+  let headers = lowerHeaders(init.headers);
   for (let hop = 0; ; hop++) {
-    const res = await requestOnce(target, init);
+    const res = await requestOnce(target, { ...init, headers });
     const loc = res.headers.location;
     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && loc) {
       res.destroy();
       if (hop >= MAX_REDIRECTS) throw new BlockedUrlError("too many redirects");
       let next: URL;
       try { next = new URL(loc, target.url); } catch { throw new BlockedUrlError("invalid redirect location"); }
+      const prev = target.url;
       target = await resolvePublicUrl(next);
+      if (target.url.origin !== prev.origin) {
+        // Credentials meant for one origin are not forwarded to another.
+        headers = { ...headers };
+        for (const h of CROSS_ORIGIN_STRIPPED) delete headers[h];
+      }
       continue;
     }
     return toResponse(res, target.url, maxBytes);
